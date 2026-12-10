@@ -1,0 +1,91 @@
+{
+  "expo": {
+    "name": "SecureChat",
+    "slug": "secure-chat",
+    "scheme": "securechat",
+    "version": "7.0.0",
+    "runtimeVersion": "7.0.0",
+    "orientation": "portrait",
+    "icon": "./assets/images/appllogo.png",
+    "userInterfaceStyle": "automatic",
+    "android": {
+      "package": "com.securechat.app",
+      "versionCode": 3,
+      "softwareKeyboardLayoutMode": "resize",
+      "permissions": [
+        "android.permission.CAMERA",
+        "android.permission.RECORD_AUDIO",
+        "android.permission.MODIFY_AUDIO_SETTINGS",
+        "android.permission.ACCESS_NETWORK_STATE",
+        "android.permission.INTERNET",
+        "android.permission.WAKE_LOCK",
+        "android.permission.BLUETOOTH",
+        "android.permission.BLUETOOTH_CONNECT",
+        "android.permission.POST_NOTIFICATIONS"
+      ],
+      "adaptiveIcon": {
+        "foregroundImage": "./assets/images/appllogo.png",
+        "backgroundColor": "#101C2C"
+      }
+    },
+    "ios": {
+      "bundleIdentifier": "com.securechat.app",
+      "infoPlist": {
+        "NSCameraUsageDescription": "SecureChat uses your camera for video calls.",
+        "NSMicrophoneUsageDescription": "SecureChat uses your microphone for voice and video calls.",
+        "NSSpeechRecognitionUsageDescription": "SecureChat uses speech recognition to translate your voice."
+      }
+    },
+    "plugins": [
+      [
+        "@config-plugins/react-native-webrtc",
+        {
+          "cameraPermission": "Allow SecureChat to use your camera for video calls.",
+          "microphonePermission": "Allow SecureChat to use your microphone for calls."
+        }
+      ],
+      "expo-font",
+      [
+        "expo-audio",
+        {
+          "microphonePermission": "Allow SecureChat to record voice messages."
+        }
+      ],
+      [
+        "expo-build-properties",
+        {
+          "android": {
+            "cmakeVersion": "3.31.6",
+            "enableProguardInReleaseBuilds": false,
+            "enableShrinkResourcesInReleaseBuilds": false,
+            "minSdkVersion": 26
+          }
+        }
+      ],
+      [
+        "expo-notifications",
+        {
+          "color": "#101C2C",
+          "defaultChannel": "messages"
+        }
+      ],
+      "expo-status-bar",
+      "expo-asset",
+      [
+        "expo-speech-recognition",
+        {
+          "microphonePermission": "Allow $(PRODUCT_NAME) to use the microphone for voice translation.",
+          "speechRecognitionPermission": "Allow $(PRODUCT_NAME) to recognize your speech."
+        }
+      ]
+    ],
+    "extra": {
+      "eas": {
+        "projectId": "2b352c7b-ca1a-42e9-a864-cf28f7fc39a7"
+      }
+    },
+    "updates": {
+      "url": "https://u.expo.dev/2b352c7b-ca1a-42e9-a864-cf28f7fc39a7"
+    }
+  }
+}

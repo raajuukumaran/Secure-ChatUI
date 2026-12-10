@@ -1,0 +1,56 @@
+import { ENV } from "../config/environments";
+import type { User } from "../types/chat";
+
+export type AuthResult = { token: string; user: User };
+
+async function postAuth<T>(
+  path: string,
+  payload: Record<string, string>,
+): Promise<T> {
+  const response = await fetch(`${ENV.SOCKET_URL}/auth/${path}`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(payload),
+  });
+  const result = (await response.json()) as T & { error?: string };
+  if (!response.ok) {
+    throw new Error(result.error ?? "Authentication failed.");
+  }
+  return result;
+}
+
+export function signUp(
+  name: string,
+  phone: string,
+  password: string,
+): Promise<AuthResult> {
+  return postAuth<AuthResult>("signup", { name, phone, password });
+}
+
+export function signIn(phone: string, password: string): Promise<AuthResult> {
+  return postAuth<AuthResult>("login", { phone, password });
+}
+
+export async function getSignedInUser(token: string): Promise<User | null> {
+  const response = await fetch(`${ENV.SOCKET_URL}/auth/me`, {
+    headers: { Authorization: `Bearer ${token}` },
+  });
+  if (response.status === 401) return null;
+  const result = (await response.json()) as { user?: User; error?: string };
+  if (!response.ok) {
+    throw new Error(result.error ?? "Could not verify the session.");
+  }
+  if (!result.user) throw new Error("Session response did not include a user.");
+  return result.user;
+}
+
+export async function signOut(token: string): Promise<void> {
+  const response = await fetch(`${ENV.SOCKET_URL}/auth/logout`, {
+    method: "POST",
+    headers: { Authorization: `Bearer ${token}` },
+  });
+  if (!response.ok) {
+    const result = (await response.json()) as { error?: string };
+    throw new Error(result.error ?? "Could not sign out.");
+  }
+}
