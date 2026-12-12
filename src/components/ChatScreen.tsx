@@ -43,6 +43,7 @@ import * as MediaLibrary from "expo-media-library";
 import CallManager, { type CallManagerHandle } from "./CallManager";
 import type { Message, User } from "../types/chat";
 import { sendPrivateMessage } from "../services/service";
+import { appendMessage, enqueueOutbound } from "../services/storage";
 import { useTheme, getChatColors } from "../context/ThemeContext";
 
 type Props = {
@@ -55,6 +56,7 @@ type Props = {
   otherUserLastSeenAt: string | null;
   onBack: () => void;
   onRemoveInvalidUser: (userId: string) => void;
+  onLocalMessage: (message: Message) => void;
   /** Auto-start a call when the screen mounts (from the profile sheet). */
   autoCall?: "audio" | "video" | null;
   /** Called after the auto-call has been triggered, so App can clear it. */
@@ -66,6 +68,10 @@ type TypingPayload = {
   to: string;
   typing: boolean;
 };
+
+function createLocalMessageId(): string {
+  return `m-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`;
+}
 
 const themes = {
   light: {
@@ -258,6 +264,7 @@ export default function ChatScreen({
   otherUserLastSeenAt,
   onBack,
   onRemoveInvalidUser,
+  onLocalMessage,
   autoCall,
   onAutoCallConsumed,
 }: Props) {
@@ -460,7 +467,7 @@ export default function ChatScreen({
   // ── Text send ──
   const sendMessage = useCallback(async () => {
     const text = draft.trim();
-    if (!text || sending || !connected) return;
+    if (!text || sending) return;
 
     setSending(true);
     setError("");
@@ -471,10 +478,34 @@ export default function ChatScreen({
     }
 
     try {
+      const localMessage: Message = {
+        id: createLocalMessageId(),
+        senderId: currentUser.id,
+        senderName: currentUser.name,
+        recipientId: selectedUser.id,
+        text,
+        time: new Date().toISOString(),
+        status: "sent",
+        kind: "text",
+      };
+
+      await appendMessage(localMessage);
+      onLocalMessage(localMessage);
+
+      if (!socket.connected) {
+        await enqueueOutbound(localMessage.id, selectedUser.id, {
+          kind: "text",
+          text,
+        });
+        setDraft("");
+        scrollToLatest(true);
+        return;
+      }
+
       const result = await sendPrivateMessage(socket, selectedUser.id, {
         kind: "text",
         text,
-      });
+      }, localMessage.id);
       if (!result.ok) {
         if (result.error === "User not found.") {
           setError("This user is no longer registered.");
@@ -542,8 +573,8 @@ export default function ChatScreen({
         });
         const mime =
           type === "image"
-            ? "data:image/jpeg;base64,"
-            : "data:video/mp4;base64,";
+            ? `data:${result.assets[0].mimeType?.startsWith("image/") ? result.assets[0].mimeType : "image/jpeg"};base64,`
+            : `data:${result.assets[0].mimeType?.startsWith("video/") ? result.assets[0].mimeType : "video/mp4"};base64,`;
         const mediaUri = `${mime}${base64}`;
 
         const MAX_B64 = 5_500_000;
@@ -556,12 +587,38 @@ export default function ChatScreen({
           return;
         }
 
+        const localMessage: Message = {
+          id: createLocalMessageId(),
+          senderId: currentUser.id,
+          senderName: currentUser.name,
+          recipientId: selectedUser.id,
+          text: "",
+          time: new Date().toISOString(),
+          status: "sent",
+          kind: type,
+          mediaUri,
+          duration,
+        };
+        await appendMessage(localMessage);
+        onLocalMessage(localMessage);
+
+        if (!socket.connected) {
+          await enqueueOutbound(localMessage.id, selectedUser.id, {
+            kind: type,
+            mediaUri,
+            duration,
+            text: "",
+          });
+          scrollToLatest(true);
+          return;
+        }
+
         const res = await sendPrivateMessage(socket, selectedUser.id, {
           kind: type,
           mediaUri,
           duration,
           text: "",
-        });
+        }, localMessage.id);
 
         if (!res.ok) {
           setError(res.error || "Media could not be sent.");
@@ -644,11 +701,36 @@ export default function ChatScreen({
         return;
       }
 
+      const localMessage: Message = {
+        id: createLocalMessageId(),
+        senderId: currentUser.id,
+        senderName: currentUser.name,
+        recipientId: selectedUser.id,
+        text: "",
+        time: new Date().toISOString(),
+        status: "sent",
+        kind: "audio",
+        mediaUri,
+        duration,
+      };
+      await appendMessage(localMessage);
+      onLocalMessage(localMessage);
+
+      if (!socket.connected) {
+        await enqueueOutbound(localMessage.id, selectedUser.id, {
+          kind: "audio",
+          mediaUri,
+          duration,
+        });
+        scrollToLatest(true);
+        return;
+      }
+
       const res = await sendPrivateMessage(socket, selectedUser.id, {
         kind: "audio",
         mediaUri,
         duration,
-      });
+      }, localMessage.id);
       if (!res.ok) {
         setError(res.error || "Voice message could not be sent.");
         return;
@@ -708,7 +790,7 @@ export default function ChatScreen({
       await FileSystem.writeAsStringAsync(path, base64, {
         encoding: FileSystem.EncodingType.Base64,
       });
-      await MediaLibrary.saveToLibraryAsync(path);
+      await MediaLibrary.createAssetAsync(path);
       Alert.alert("Saved", "The file was saved to your gallery.");
     } catch (err) {
       console.warn("Download failed:", err);

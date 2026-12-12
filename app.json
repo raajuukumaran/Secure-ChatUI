@@ -55,7 +55,6 @@
         "expo-build-properties",
         {
           "android": {
-            "cmakeVersion": "3.31.6",
             "enableProguardInReleaseBuilds": false,
             "enableShrinkResourcesInReleaseBuilds": false,
             "minSdkVersion": 26
@@ -77,7 +76,9 @@
           "microphonePermission": "Allow $(PRODUCT_NAME) to use the microphone for voice translation.",
           "speechRecognitionPermission": "Allow $(PRODUCT_NAME) to recognize your speech."
         }
-      ]
+      ],
+      "expo-secure-store",
+      "expo-video"
     ],
     "extra": {
       "eas": {

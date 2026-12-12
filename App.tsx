@@ -48,6 +48,7 @@ import {
   requestLastSeen,
   sendDelivered,
   sendLastSeen,
+  sendPrivateMessage,
   sendSeen,
   subscribeToLastSeen,
   subscribeToMessages,
@@ -57,6 +58,7 @@ import {
   updateAvatarOnServer,
 } from "./src/services/service";
 import {
+  deleteAccount,
   getSignedInUser,
   signIn,
   signOut,
@@ -68,12 +70,14 @@ import {
   clearMyUserId,
   flushPending,
   loadAuthToken,
+  loadCurrentUser,
   loadKnownNames,
   loadLastMessages,
   loadLastMessageTimes,
   loadLastOnlineSnapshot,
   loadLastSeenMap,
   loadMessages,
+  loadPendingOutbound,
   loadPushToken,
   loadSeenUserIds,
   loadUnread,
@@ -81,6 +85,7 @@ import {
   queueSaveLastMessages,
   queueSaveLastMessageTimes,
   queueSaveUnread,
+  removePendingOutbound,
   saveCurrentUser,
   saveAuthToken,
   saveLastCloseAt,
@@ -484,6 +489,7 @@ function AppContent() {
         storedSeen,
         storedSeenUserIds,
         storedAuthToken,
+        storedCurrentUser,
       ] = await Promise.all([
         loadMessages(),
         loadUnread(),
@@ -493,6 +499,7 @@ function AppContent() {
         loadLastSeenMap(),
         loadSeenUserIds(),
         loadAuthToken(),
+        loadCurrentUser(),
       ]);
 
       if (!mounted) return;
@@ -510,9 +517,13 @@ function AppContent() {
       }
 
       const savedPhone = signedInUser?.phone;
-      const hasProfile = !!storedAuthToken && !!signedInUser;
+      const offlineUser = storedCurrentUser;
+      const localUser = signedInUser ?? offlineUser;
+      const hasProfile = !!storedAuthToken && !!localUser;
 
-      if (hasProfile && savedPhone) phoneRef.current = savedPhone;
+      if (hasProfile && (savedPhone || localUser?.phone)) {
+        phoneRef.current = savedPhone ?? localUser?.phone ?? null;
+      }
 
       const cleanedPreviews = { ...storedPreviews };
       const cleanedTimes = { ...storedTimes };
@@ -538,17 +549,18 @@ function AppContent() {
       setMessages(storedMessages);
       setKnownNames(storedNames);
 
-      if (hasProfile && signedInUser) {
+      if (hasProfile && localUser) {
         const normalized: User = {
-          ...signedInUser,
+          ...localUser,
         };
         myUserIdRef.current = normalized.id;
         authTokenRef.current = storedAuthToken;
         updateCurrentUser(normalized);
-        joinedNameRef.current = signedInUser.name;
+        joinedNameRef.current = normalized.name;
         joinedOnceRef.current = true;
         await saveCurrentUser(normalized);
         setNeedsOnboarding(false);
+        setInitialized(true);
       } else {
         updateCurrentUser(null);
         authTokenRef.current = null;
@@ -615,6 +627,17 @@ function AppContent() {
 
           sendLastSeen(client, stableUser.id, new Date().toISOString());
           await saveLastSeenAt(new Date().toISOString());
+
+          const pendingOutbound = await loadPendingOutbound();
+          for (const item of pendingOutbound) {
+            try {
+              const result = await sendPrivateMessage(client, item.to, item.payload);
+              if (result.ok) await removePendingOutbound(item.id);
+            } catch (error) {
+              console.warn("[offline] Could not flush queued message:", error);
+              break;
+            }
+          }
 
           const pendingId = pendingDeepLinkUserIdRef.current;
           if (pendingId) {
@@ -753,6 +776,11 @@ function AppContent() {
 
         const me = currentUserRef.current;
         if (me) {
+          const ownUser = list.find((u) => u.id === me.id);
+          if (ownUser && ownUser.avatar !== me.avatar) {
+            updateCurrentUser(ownUser);
+            void saveCurrentUser(ownUser);
+          }
           let seenChanged = false;
           for (const u of list) {
             if (u.id === me.id) continue;
@@ -785,7 +813,24 @@ function AppContent() {
         if (receivedIdsRef.current.has(message.id)) return;
         receivedIdsRef.current.add(message.id);
 
-        setMessages((previous) => [...previous, message]);
+        setMessages((previous) => {
+          const messageKind = message.kind ?? (message.mediaUri ? "image" : "text");
+          const optimisticIndex = previous.findIndex((item) => {
+            if (!item.id.startsWith("m-")) return false;
+            if (item.senderId !== message.senderId || item.recipientId !== message.recipientId) return false;
+            if ((item.kind ?? "text") !== messageKind) return false;
+            if (messageKind === "text") return item.text === message.text;
+            return !!item.mediaUri && item.mediaUri === message.mediaUri;
+          });
+
+          if (optimisticIndex >= 0) {
+            const next = [...previous];
+            next[optimisticIndex] = message;
+            return next;
+          }
+          if (previous.some((item) => item.id === message.id)) return previous;
+          return [...previous, message];
+        });
         void appendMessage(message);
 
         const me = currentUserRef.current;
@@ -795,7 +840,12 @@ function AppContent() {
           message.senderId === me.id ? message.recipientId : message.senderId;
 
         setLastMessages((previous) => {
-          const next = { ...previous, [otherUserId]: message.text };
+          const preview =
+            message.kind === "image" ? "Photo" :
+            message.kind === "video" ? "Video" :
+            message.kind === "audio" ? "Voice message" :
+            message.text;
+          const next = { ...previous, [otherUserId]: preview };
           queueSaveLastMessages(next);
           return next;
         });
@@ -1101,6 +1151,24 @@ function AppContent() {
     }
   }
 
+  async function handleDeleteAccount() {
+    const token = authTokenRef.current;
+    if (!token) {
+      Alert.alert("Error", "Your account session is unavailable.");
+      return;
+    }
+
+    try {
+      await deleteAccount(token);
+      await handleLeave();
+    } catch (err) {
+      Alert.alert(
+        "Could not delete account",
+        err instanceof Error ? err.message : "Please try again.",
+      );
+    }
+  }
+
   async function handleLeave() {
     const s = socketRef.current;
     const user = currentUserRef.current;
@@ -1332,6 +1400,8 @@ function AppContent() {
         <MoreScreen
           onBack={() => setShowMore(false)}
           onOpenApp={(key) => setActiveApp(key)}
+          onSignOut={() => void handleLeave()}
+          onDeleteAccount={() => void handleDeleteAccount()}
         />
       ) : showProfile && myUser ? (
         <ProfileScreen
@@ -1354,6 +1424,15 @@ function AppContent() {
           onAutoCallConsumed={() => setAutoCall(null)}
           onBack={closeConversation}
           onRemoveInvalidUser={handleRemoveInvalidUser}
+          onLocalMessage={(message) => {
+            receivedIdsRef.current.add(message.id);
+            void appendMessage(message);
+            setMessages((current) =>
+              current.some((item) => item.id === message.id)
+                ? current
+                : [...current, message],
+            );
+          }}
         />
       ) : myUser ? (
         <Home

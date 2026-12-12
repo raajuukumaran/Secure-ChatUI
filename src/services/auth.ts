@@ -54,3 +54,25 @@ export async function signOut(token: string): Promise<void> {
     throw new Error(result.error ?? "Could not sign out.");
   }
 }
+
+export async function deleteAccount(token: string): Promise<void> {
+  const attempts: Array<{ path: string; method: "POST" | "DELETE" }> = [
+    { path: "/auth/delete-account", method: "POST" },
+    { path: "/auth/delete", method: "POST" },
+    { path: "/auth/account", method: "DELETE" },
+  ];
+
+  for (const attempt of attempts) {
+    const response = await fetch(`${ENV.SOCKET_URL}${attempt.path}`, {
+      method: attempt.method,
+      headers: { Authorization: `Bearer ${token}` },
+    });
+    if (response.ok) return;
+    if (response.status !== 404) {
+      const result = (await response.json()) as { error?: string };
+      throw new Error(result.error ?? "Could not delete the account.");
+    }
+  }
+
+  throw new Error("This server does not support account deletion yet.");
+}

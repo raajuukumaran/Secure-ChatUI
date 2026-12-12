@@ -2,6 +2,7 @@
 
 # dependencies
 node_modules/
+.git/
 
 # Expo
 .expo/
@@ -38,3 +39,11 @@ yarn-error.*
 
 # generated native folders
 /ios
+
+# Local Android build outputs and machine-specific settings.
+# Keep the Android project sources so EAS uses the existing native project.
+/android/.gradle/
+/android/app/build/
+/android/app/.cxx/
+/android/build/
+/android/local.properties

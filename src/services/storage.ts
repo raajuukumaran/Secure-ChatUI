@@ -1,6 +1,7 @@
 import AsyncStorage from "@react-native-async-storage/async-storage";
 import { Platform } from "react-native";
 import type { Message, User } from "../types/chat";
+import type { SendPayload } from "../types/chat";
 
 const KEYS = {
   AUTH_TOKEN: "securechat:authToken",
@@ -17,6 +18,14 @@ const KEYS = {
   SEEN_USER_IDS: "securechat:seenUserIds",
   LAST_ONLINE_SNAPSHOT: "securechat:lastOnlineSnapshot",
   LAST_CLOSE_AT: "securechat:lastCloseAt",
+  PENDING_OUTBOUND: "securechat:pendingOutbound",
+};
+
+export type PendingOutbound = {
+  id: string;
+  to: string;
+  payload: SendPayload;
+  createdAt: string;
 };
 
 export async function saveAuthToken(token: string | null): Promise<void> {
@@ -90,7 +99,24 @@ export function appendMessage(message: Message): Promise<void> {
   writeChain = writeChain.then(async () => {
     const all = await loadMessages();
     if (all.some((m) => m.id === message.id)) return;
-    all.push(message);
+
+    const optimisticIndex = all.findIndex((item) => {
+      if (!item.id.startsWith("m-")) return false;
+      if (item.senderId !== message.senderId || item.recipientId !== message.recipientId) return false;
+      if ((item.kind ?? "text") !== (message.kind ?? "text")) return false;
+      if ((item.text ?? "") !== (message.text ?? "")) return false;
+      if (item.mediaUri && message.mediaUri && item.mediaUri !== message.mediaUri) return false;
+      const itemTime = new Date(item.time).getTime();
+      const messageTime = new Date(message.time).getTime();
+      return Number.isFinite(itemTime) && Number.isFinite(messageTime) &&
+        Math.abs(itemTime - messageTime) < 120_000;
+    });
+
+    if (optimisticIndex >= 0) {
+      all[optimisticIndex] = message;
+    } else {
+      all.push(message);
+    }
     await AsyncStorage.setItem(KEYS.MESSAGES, JSON.stringify(all));
   });
   return writeChain;
@@ -226,6 +252,36 @@ export async function savePushToken(token: string | null) {
 
 export async function loadPushToken(): Promise<string | null> {
   return AsyncStorage.getItem(KEYS.PUSH_TOKEN);
+}
+
+export async function loadPendingOutbound(): Promise<PendingOutbound[]> {
+  const raw = await AsyncStorage.getItem(KEYS.PENDING_OUTBOUND);
+  if (!raw) return [];
+  try {
+    return JSON.parse(raw) as PendingOutbound[];
+  } catch {
+    return [];
+  }
+}
+
+export async function savePendingOutbound(items: PendingOutbound[]): Promise<void> {
+  await AsyncStorage.setItem(KEYS.PENDING_OUTBOUND, JSON.stringify(items));
+}
+
+export async function enqueueOutbound(
+  id: string,
+  to: string,
+  payload: SendPayload,
+): Promise<void> {
+  const items = await loadPendingOutbound();
+  if (items.some((item) => item.id === id)) return;
+  items.push({ id, to, payload, createdAt: new Date().toISOString() });
+  await savePendingOutbound(items);
+}
+
+export async function removePendingOutbound(id: string): Promise<void> {
+  const items = await loadPendingOutbound();
+  await savePendingOutbound(items.filter((item) => item.id !== id));
 }
 
 /* ---------------- own last-seen ---------------- */

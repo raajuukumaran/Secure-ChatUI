@@ -52,6 +52,7 @@ export function sendPrivateMessage(
   socket: Socket,
   to: string,
   payload: SendPayload,
+  clientId?: string,
 ): Promise<ActionResult> {
   return new Promise((resolve) => {
     if (!socket.connected) {
@@ -60,7 +61,7 @@ export function sendPrivateMessage(
     }
     socket.emit(
       "private-message",
-      { to, ...payload },
+      { to, ...(clientId ? { id: clientId } : {}), ...payload },
       (result: ActionResult) => resolve(result),
     );
   });

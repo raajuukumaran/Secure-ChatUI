@@ -1,5 +1,6 @@
 import React, { useMemo } from "react";
 import {
+  Alert,
   ScrollView,
   StyleSheet,
   Text,
@@ -31,6 +32,8 @@ export type AppKey =
 type Props = {
   onBack: () => void;
   onOpenApp: (key: AppKey) => void;
+  onSignOut: () => void;
+  onDeleteAccount: () => void;
 };
 
 type AppTile = {
@@ -218,7 +221,12 @@ const themes = {
 
 type ThemeColors = typeof themes.light;
 
-export default function MoreScreen({ onBack, onOpenApp }: Props) {
+export default function MoreScreen({
+  onBack,
+  onOpenApp,
+  onSignOut,
+  onDeleteAccount,
+}: Props) {
   const systemColorScheme = useColorScheme();
   const { appTheme } = useTheme();
   const isDark =
@@ -302,6 +310,53 @@ export default function MoreScreen({ onBack, onOpenApp }: Props) {
             </View>
           </View>
         ))}
+
+        <View style={styles.accountCard}>
+          <Text style={styles.accountTitle}>Account</Text>
+          <TouchableOpacity
+            style={styles.accountAction}
+            activeOpacity={0.75}
+            onPress={() =>
+              Alert.alert("Sign out?", "You can sign in again with your phone number.", [
+                { text: "Cancel", style: "cancel" },
+                { text: "Sign out", style: "default", onPress: onSignOut },
+              ])
+            }
+          >
+            <View style={[styles.accountIcon, { backgroundColor: theme.accent + "20" }]}>
+              <Ionicons name="log-out-outline" size={20} color={theme.accent} />
+            </View>
+            <View style={styles.accountActionText}>
+              <Text style={styles.accountActionTitle}>Sign out</Text>
+              <Text style={styles.accountActionSubtitle}>End this session on this device</Text>
+            </View>
+            <Ionicons name="chevron-forward" size={18} color={theme.secondaryText} />
+          </TouchableOpacity>
+
+          <TouchableOpacity
+            style={styles.accountAction}
+            activeOpacity={0.75}
+            onPress={() =>
+              Alert.alert(
+                "Delete account?",
+                "This permanently removes your account and cannot be undone.",
+                [
+                  { text: "Cancel", style: "cancel" },
+                  { text: "Delete account", style: "destructive", onPress: onDeleteAccount },
+                ],
+              )
+            }
+          >
+            <View style={[styles.accountIcon, { backgroundColor: theme.danger + "20" }]}>
+              <Ionicons name="trash-outline" size={20} color={theme.danger} />
+            </View>
+            <View style={styles.accountActionText}>
+              <Text style={[styles.accountActionTitle, { color: theme.danger }]}>Delete account</Text>
+              <Text style={styles.accountActionSubtitle}>Permanently remove your account</Text>
+            </View>
+            <Ionicons name="chevron-forward" size={18} color={theme.danger} />
+          </TouchableOpacity>
+        </View>
 
         <Text style={styles.footer}>
           More apps are added every week. Tap any Pro tile to upgrade.
@@ -409,6 +464,47 @@ function createStyles(theme: ThemeColors) {
       fontSize: 9,
       fontWeight: "800",
       letterSpacing: 0.5,
+    },
+    accountCard: {
+      backgroundColor: theme.surface,
+      borderRadius: 18,
+      paddingHorizontal: 14,
+      paddingVertical: 12,
+      marginBottom: 16,
+      borderWidth: StyleSheet.hairlineWidth,
+      borderColor: theme.border,
+    },
+    accountTitle: {
+      fontSize: 14,
+      fontWeight: "800",
+      color: theme.text,
+      marginBottom: 8,
+    },
+    accountAction: {
+      flexDirection: "row",
+      alignItems: "center",
+      gap: 10,
+      paddingVertical: 10,
+    },
+    accountIcon: {
+      width: 38,
+      height: 38,
+      borderRadius: 12,
+      alignItems: "center",
+      justifyContent: "center",
+    },
+    accountActionText: {
+      flex: 1,
+    },
+    accountActionTitle: {
+      fontSize: 13,
+      fontWeight: "800",
+      color: theme.text,
+    },
+    accountActionSubtitle: {
+      fontSize: 11,
+      color: theme.secondaryText,
+      marginTop: 2,
     },
     footer: {
       marginTop: 6,

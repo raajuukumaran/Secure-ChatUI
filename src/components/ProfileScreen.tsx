@@ -182,7 +182,9 @@ export default function ProfileScreen({
         });
         const base64Image = `data:image/jpeg;base64,${base64}`;
 
-        updateAvatarOnServer(socket, currentUser.id, base64Image);
+        if (socket.connected) {
+          updateAvatarOnServer(socket, currentUser.id, base64Image);
+        }
         setProfilePic(base64Image);
       } catch (error) {
         console.warn("Failed to convert image to base64", error);
