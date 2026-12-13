@@ -5,8 +5,10 @@ export type User = {
   name: string;
   phone?: string | null;        // <-- NEW
   online?: boolean;
+  lastSeenAt?: string;
   avatar?: string | null;
   isAdmin?: boolean;
+  featureAccess?: Record<string, boolean>;
 };
 
 export type Message = {
@@ -36,7 +38,7 @@ export type StoredMessage = {
 };
 
 export type JoinResult =
-  | { ok: true; user: User }
+  | { ok: true; user: User; users?: User[]; directoryError?: string }
   | { ok: false; error: string };
 
 export type ActionResult =

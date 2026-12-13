@@ -81,7 +81,7 @@ function isValidAvatarUri(uri: string | null | undefined): uri is string {
   return false;
 }
 
-function relativeTime(iso: string, now = Date.now()): string {
+export function formatRelativeTime(iso: string, now = Date.now()): string {
   const t = new Date(iso).getTime();
   if (Number.isNaN(t)) return "";
   const s = Math.floor((now - t) / 1000);
@@ -126,7 +126,7 @@ export default function UserProfileSheet({
   const statusText = isOnline
     ? "Online"
     : lastSeenAt
-      ? `Last seen ${relativeTime(lastSeenAt)}`
+      ? `Last seen ${formatRelativeTime(lastSeenAt)}`
       : "Offline";
   const statusColor = isOnline ? theme.online : theme.offline;
 

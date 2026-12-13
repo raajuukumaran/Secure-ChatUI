@@ -7,6 +7,7 @@ import type {
   GameCompletion,
   PendingActivity,
 } from "../types/history";
+import type { UserPreferences } from "../types/preferences";
 
 const KEYS = {
   AUTH_TOKEN: "securechat:authToken",
@@ -28,6 +29,7 @@ const KEYS = {
 };
 const ASSISTANT_CACHE_PREFIX = "securechat:assistantCache:";
 const USER_DIRECTORY_PREFIX = "securechat:userDirectory:";
+const PENDING_PREFERENCES_PREFIX = "securechat:pendingPreferences:";
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
@@ -200,12 +202,28 @@ export async function loadCachedUsers(userId: string): Promise<User[]> {
     if (!Array.isArray(parsed)) return [];
     return parsed
       .filter(
-        (value): value is { id: string; name: string } =>
+        (value): value is {
+          id: string;
+          name: string;
+          avatar?: string | null;
+          lastSeenAt?: string;
+        } =>
           isRecord(value) &&
           typeof value.id === "string" &&
-          typeof value.name === "string",
+          typeof value.name === "string" &&
+          (value.avatar === undefined ||
+            value.avatar === null ||
+            typeof value.avatar === "string") &&
+          (value.lastSeenAt === undefined ||
+            typeof value.lastSeenAt === "string"),
       )
-      .map(({ id, name }) => ({ id, name, online: false }));
+      .map(({ id, name, avatar, lastSeenAt }) => ({
+        id,
+        name,
+        ...(avatar ? { avatar } : {}),
+        ...(lastSeenAt ? { lastSeenAt } : {}),
+        online: false,
+      }));
   } catch {
     return [];
   }
@@ -215,11 +233,52 @@ export async function saveCachedUsers(
   userId: string,
   users: User[],
 ): Promise<void> {
-  const directory = users.map(({ id, name }) => ({ id, name }));
+  const directory = users.map(({ id, name, avatar, lastSeenAt }) => ({
+    id,
+    name,
+    ...(avatar ? { avatar } : {}),
+    ...(lastSeenAt ? { lastSeenAt } : {}),
+  }));
   await AsyncStorage.setItem(
     `${USER_DIRECTORY_PREFIX}${userId}`,
     JSON.stringify(directory),
   );
+}
+
+export async function savePendingUserPreferences(
+  userId: string,
+  preferences: UserPreferences,
+): Promise<void> {
+  await AsyncStorage.setItem(
+    `${PENDING_PREFERENCES_PREFIX}${userId}`,
+    JSON.stringify(preferences),
+  );
+}
+
+export async function loadPendingUserPreferences(
+  userId: string,
+): Promise<UserPreferences | null> {
+  const raw = await AsyncStorage.getItem(`${PENDING_PREFERENCES_PREFIX}${userId}`);
+  if (!raw) return null;
+  try {
+    const value: unknown = JSON.parse(raw);
+    if (
+      isRecord(value) &&
+      (value.appTheme === "light" || value.appTheme === "dark" || value.appTheme === "system") &&
+      (value.chatTheme === "default" || value.chatTheme === "ocean" || value.chatTheme === "sunset" || value.chatTheme === "midnight") &&
+      (value.wallpaper === "default" || value.wallpaper === "ocean" || value.wallpaper === "sunset" || value.wallpaper === "forest") &&
+      (value.fontSize === "small" || value.fontSize === "medium" || value.fontSize === "large")
+    ) {
+      return value as UserPreferences;
+    }
+    return null;
+  } catch {
+    return null;
+  }
+}
+
+export async function clearPendingUserPreferences(userId: string): Promise<void> {
+  await AsyncStorage.removeItem(`${PENDING_PREFERENCES_PREFIX}${userId}`);
 }
 
 /* ---------------- stable user id ---------------- */

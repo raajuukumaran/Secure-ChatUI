@@ -15,7 +15,14 @@ export type AssistantMessage = {
 
 export type GameCompletion = {
   eventId: string;
-  gameKey: "snake" | "tictactoe" | "2048" | "memory" | "chess";
+  gameKey:
+    | "snake"
+    | "tictactoe"
+    | "2048"
+    | "memory"
+    | "chess"
+    | "carrom"
+    | "car-race";
   score?: number;
   result: "won" | "lost" | "draw" | "over" | "completed";
   details?: Record<string, string | number>;

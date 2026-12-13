@@ -182,10 +182,15 @@ export default function ProfileScreen({
         }
 
         setAvatarError("");
-        setProfilePic(base64Image);
+        await setProfilePic(base64Image);
         setAvatarFailed(false);
         if (socket.connected) {
-          updateAvatarOnServer(socket, currentUser.id, base64Image);
+          const result = await updateAvatarOnServer(
+            socket,
+            currentUser.id,
+            base64Image,
+          );
+          if (!result.ok) setAvatarError(result.error);
         }
       } catch (error) {
         console.warn("Failed to convert image to base64", error);
@@ -209,12 +214,19 @@ export default function ProfileScreen({
           onPress: async () => {
             try {
               // 1. Clear local state (theme context persists it to AsyncStorage)
-              setProfilePic(null);
+              await setProfilePic(null);
               setAvatarFailed(false);
 
               // 2. Tell the server so other users stop seeing it too.
               //    Empty string is the signal "no avatar".
-              updateAvatarOnServer(socket, currentUser.id, "");
+              if (socket.connected) {
+                const result = await updateAvatarOnServer(
+                  socket,
+                  currentUser.id,
+                  "",
+                );
+                if (!result.ok) throw new Error(result.error);
+              }
             } catch (err) {
               console.warn("Failed to remove photo:", err);
               Alert.alert("Error", "Could not remove the photo.");

@@ -15,6 +15,98 @@ import type {
 } from "../types/history";
 import type { UserPreferences } from "../types/preferences";
 
+export type AdminManagedUser = {
+  id: string;
+  name: string;
+  phone?: string;
+  avatar?: string;
+  online: boolean;
+  disabled: boolean;
+  isAdmin: boolean;
+  featureAccess: Record<string, boolean>;
+};
+
+export type AppCatalogTile = {
+  key: string;
+  icon: string;
+  title: string;
+  subtitle: string;
+  pro: boolean;
+  color?: string;
+};
+
+export type AppCatalogGroup = {
+  key: string;
+  title: string;
+  icon: string;
+  color: string;
+  tiles: AppCatalogTile[];
+};
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+function isCatalogTile(value: unknown): value is AppCatalogTile {
+  if (!isRecord(value)) return false;
+  return (
+    typeof value.key === "string" &&
+    typeof value.icon === "string" &&
+    typeof value.title === "string" &&
+    typeof value.subtitle === "string" &&
+    typeof value.pro === "boolean" &&
+    (value.color === undefined || typeof value.color === "string")
+  );
+}
+
+function isCatalogGroup(value: unknown): value is AppCatalogGroup {
+  return (
+    isRecord(value) &&
+    typeof value.key === "string" &&
+    typeof value.title === "string" &&
+    typeof value.icon === "string" &&
+    typeof value.color === "string" &&
+    Array.isArray(value.tiles) &&
+    value.tiles.every(isCatalogTile)
+  );
+}
+
+export async function getAppCatalog(): Promise<AppCatalogGroup[]> {
+  const controller = new AbortController();
+  const timeout = setTimeout(() => controller.abort(), 12_000);
+  try {
+    const response = await fetch(`${ENV.SOCKET_URL}/app-catalog`, {
+      signal: controller.signal,
+    });
+    const body: unknown = await response.json();
+    if (!response.ok) {
+      const message =
+        isRecord(body) && typeof body.error === "string"
+          ? body.error
+          : `App catalog request failed (${response.status}).`;
+      throw new Error(message);
+    }
+    if (!isRecord(body) || !Array.isArray(body.groups)) {
+      throw new Error("The server returned an invalid app catalog.");
+    }
+    const groups: AppCatalogGroup[] = [];
+    for (const group of body.groups) {
+      if (!isCatalogGroup(group)) {
+        throw new Error("The server returned an invalid app catalog group.");
+      }
+      groups.push(group);
+    }
+    return groups;
+  } catch (error) {
+    if (controller.signal.aborted) {
+      throw new Error("Loading the app catalog timed out.");
+    }
+    throw error;
+  } finally {
+    clearTimeout(timeout);
+  }
+}
+
 export function createChatSocket(token?: string): Socket {
   return io(ENV.SOCKET_URL, {
     autoConnect: false,
@@ -27,29 +119,13 @@ export function createChatSocket(token?: string): Socket {
   });
 }
 
-// Send avatar + phone on join so the server keeps them across reconnects.
-export function joinUser(
-  socket: Socket,
-  name: string,
-  userId?: string,
-  avatar?: string | null,
-  phone?: string | null,
-): Promise<JoinResult> {
+export function joinUser(socket: Socket): Promise<JoinResult> {
   return new Promise((resolve) => {
     if (!socket.connected) {
       resolve({ ok: false, error: "Server is not connected." });
       return;
     }
-    const payload: {
-      name: string;
-      userId?: string;
-      avatar?: string;
-      phone?: string;
-    } = { name };
-    if (userId) payload.userId = userId;
-    if (avatar) payload.avatar = avatar;
-    if (phone) payload.phone = phone;
-    socket.emit("join", payload, (result: JoinResult) => resolve(result));
+    socket.emit("join", {}, (result: JoinResult) => resolve(result));
   });
 }
 
@@ -223,8 +299,8 @@ export function updateAvatarOnServer(
   socket: Socket,
   userId: string,
   avatar: string,
-) {
-  socket.emit("update-avatar", { userId, avatar });
+): Promise<ActionResult> {
+  return emitRequest(socket, "update-avatar", { userId, avatar });
 }
 
 export function subscribeToUsers(
@@ -236,6 +312,71 @@ export function subscribeToUsers(
   };
   socket.on("users-list", listener);
   return () => socket.off("users-list", listener);
+}
+
+export function listAdminUsers(
+  socket: Socket,
+): Promise<ServerResult<{ users: AdminManagedUser[] }>> {
+  return emitRequest(socket, "admin:users:subscribe", {});
+}
+
+export function subscribeToAdminUsers(
+  socket: Socket,
+  handler: (users: AdminManagedUser[]) => void,
+  onError: (message: string) => void,
+): () => void {
+  const listener = (users: AdminManagedUser[]) => {
+    if (Array.isArray(users)) handler(users);
+  };
+  const requestUsers = () => {
+    socket.emit(
+      "admin:users:subscribe",
+      {},
+      (result: ServerResult<{ users: AdminManagedUser[] }>) => {
+        if (result.ok) handler(result.users);
+        else onError(result.error);
+      },
+    );
+  };
+  const onDisconnect = () => onError("Chat connection is unavailable.");
+  socket.on("admin:users:update", listener);
+  socket.on("connect", requestUsers);
+  socket.on("disconnect", onDisconnect);
+  if (socket.connected) requestUsers();
+  return () => {
+    socket.off("admin:users:update", listener);
+    socket.off("connect", requestUsers);
+    socket.off("disconnect", onDisconnect);
+    if (socket.connected) socket.emit("admin:users:unsubscribe");
+  };
+}
+
+export function logoutAdminUser(
+  socket: Socket,
+  userId: string,
+): Promise<ActionResult> {
+  return emitRequest(socket, "admin:user:logout", { userId });
+}
+
+export function setAdminUserDisabled(
+  socket: Socket,
+  userId: string,
+  disabled: boolean,
+): Promise<ActionResult> {
+  return emitRequest(socket, "admin:user:set-disabled", { userId, disabled });
+}
+
+export function setAdminUserFeatureAccess(
+  socket: Socket,
+  userId: string,
+  featureKey: string,
+  enabled: boolean,
+): Promise<ActionResult> {
+  return emitRequest(socket, "admin:user:set-feature-access", {
+    userId,
+    featureKey,
+    enabled,
+  });
 }
 
 export function subscribeToMessages(

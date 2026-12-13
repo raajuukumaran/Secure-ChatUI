@@ -1,4 +1,4 @@
-import React, { useMemo } from "react";
+import React, { useEffect, useMemo, useState } from "react";
 import {
   ScrollView,
   StyleSheet,
@@ -12,6 +12,7 @@ import { Ionicons } from "@expo/vector-icons";
 
 import { useTheme } from "../context/ThemeContext";
 import ConfirmationDialog from "../components/ConfirmationDialog";
+import { getAppCatalog, type AppCatalogGroup } from "../services/service";
 
 export type AppKey =
   | "snake"
@@ -19,6 +20,8 @@ export type AppKey =
   | "2048"
   | "memory"
   | "chess"
+  | "carrom"
+  | "car-race"
   | "assistant"
   | "translate"
   | "summarize"
@@ -36,162 +39,35 @@ type Props = {
   onOpenAdmin: () => void;
   onSignOut: () => void;
   onDeleteAccount: () => void;
+  featureAccess?: Record<string, boolean>;
 };
 
-type AppTile = {
-  key: AppKey;
-  icon: keyof typeof Ionicons.glyphMap;
-  title: string;
-  subtitle: string;
-  pro?: boolean;
-  color?: string;
-};
+const APP_KEYS = new Set<string>([
+  "snake",
+  "tictactoe",
+  "2048",
+  "memory",
+  "chess",
+  "carrom",
+  "car-race",
+  "assistant",
+  "translate",
+  "summarize",
+  "voice-notes",
+  "chat-themes",
+  "wallpapers",
+  "font-size",
+  "cloud-backup",
+  "ai-pro",
+]);
 
-type AppGroup = {
-  key: string;
-  title: string;
-  icon: keyof typeof Ionicons.glyphMap;
-  color: string;
-  tiles: AppTile[];
-};
+function isAppKey(key: string): key is AppKey {
+  return APP_KEYS.has(key);
+}
 
-const GROUPS: AppGroup[] = [
-  {
-    key: "games",
-    title: "Games",
-    icon: "game-controller",
-    color: "#2563EB",
-    tiles: [
-      {
-        key: "snake",
-        icon: "game-controller-outline",
-        title: "Snake",
-        subtitle: "Classic arcade · playable",
-        color: "#16A34A",
-      },
-      {
-        key: "tictactoe",
-        icon: "grid-outline",
-        title: "Tic-Tac-Toe",
-        subtitle: "Play vs AI or two players — online coming soon.",
-        color: "#F97316",
-      },
-      {
-        key: "2048",
-        icon: "layers-outline",
-        title: "2048",
-        subtitle: "Merge & swipe · playable",
-        color: "#EAB308",
-      },
-      {
-        key: "memory",
-        icon: "albums-outline",
-        title: "Memory",
-        subtitle: "Flip & match · playable",
-        color: "#EC4899",
-      },
-      {
-        key: "chess",
-        icon: "extension-puzzle-outline",
-        title: "Chess",
-        subtitle: "AI, 2 players & online",
-        color: "#0F766E",
-      },
-    ],
-  },
-  {
-    key: "ai",
-    title: "AI Tools",
-    icon: "sparkles",
-    color: "#8B5CF6",
-    tiles: [
-      {
-        key: "assistant",
-        icon: "chatbubble-ellipses-outline",
-        title: "Secure AI Mini",
-        subtitle: "Your private SecureChat assistant.",
-        color: "#6366F1",
-      },
-      {
-        key: "translate",
-        icon: "language-outline",
-        title: "Translate",
-        subtitle: "Live translation",
-        pro: false,
-        color: "#06B6D4",
-      },
-      {
-        key: "summarize",
-        icon: "document-text-outline",
-        title: "Summarize",
-        subtitle: "Long → short",
-        pro: true,
-        color: "#0EA5E9",
-      },
-      {
-        key: "voice-notes",
-        icon: "mic-outline",
-        title: "Voice Notes",
-        subtitle: "Dictate notes and send them as messages.",
-        pro: false,
-        color: "#F43F5E",
-      },
-    ],
-  },
-  {
-    key: "customize",
-    title: "Customize",
-    icon: "color-palette",
-    color: "#F59E0B",
-    tiles: [
-      {
-        key: "chat-themes",
-        icon: "color-palette-outline",
-        title: "Chat Themes",
-        subtitle: "Ocean, Sunset…",
-        color: "#EA580C",
-      },
-      {
-        key: "wallpapers",
-        icon: "image-outline",
-        title: "Wallpapers",
-        subtitle: "Choose a conversation background",
-        color: "#22C55E",
-      },
-      {
-        key: "font-size",
-        icon: "text-outline",
-        title: "Font Size",
-        subtitle: "Make messages easier to read",
-        color: "#A855F7",
-      },
-    ],
-  },
-  {
-    key: "premium",
-    title: "Premium",
-    icon: "star",
-    color: "#F59E0B",
-    tiles: [
-      {
-        key: "cloud-backup",
-        icon: "cloud-upload-outline",
-        title: "Cloud Backup",
-        subtitle: "Restore on any device",
-        pro: true,
-        color: "#0EA5E9",
-      },
-      {
-        key: "ai-pro",
-        icon: "sparkles-outline",
-        title: "AI Pro",
-        subtitle: "Unlimited assistant",
-        pro: true,
-        color: "#8B5CF6",
-      },
-    ],
-  },
-];
+function isIoniconName(icon: string): icon is keyof typeof Ionicons.glyphMap {
+  return Object.prototype.hasOwnProperty.call(Ionicons.glyphMap, icon);
+}
 
 const themes = {
   light: {
@@ -229,16 +105,47 @@ export default function MoreScreen({
   onOpenAdmin,
   onSignOut,
   onDeleteAccount,
+  featureAccess,
 }: Props) {
   const [dialog, setDialog] = React.useState<"signOut" | "deleteAccount" | null>(
     null,
   );
+  const [groups, setGroups] = useState<AppCatalogGroup[]>([]);
+  const [catalogLoading, setCatalogLoading] = useState(true);
+  const [catalogError, setCatalogError] = useState("");
+  const [catalogRetry, setCatalogRetry] = useState(0);
   const systemColorScheme = useColorScheme();
   const { appTheme } = useTheme();
   const isDark =
     appTheme === "system" ? systemColorScheme === "dark" : appTheme === "dark";
   const theme: ThemeColors = isDark ? themes.dark : themes.light;
   const styles = useMemo(() => createStyles(theme), [theme]);
+
+  useEffect(() => {
+    let active = true;
+    void getAppCatalog()
+      .then((catalog) => {
+        if (active) {
+          setGroups(catalog);
+          setCatalogError("");
+        }
+      })
+      .catch((error: unknown) => {
+        console.error("[catalog] Could not load More screen groups:", error);
+        if (active) {
+          setCatalogError(
+            error instanceof Error ? error.message : "Could not load app groups.",
+          );
+        }
+      })
+      .finally(() => {
+        if (active) setCatalogLoading(false);
+      });
+
+    return () => {
+      active = false;
+    };
+  }, [catalogRetry]);
 
   return (
     <SafeAreaView
@@ -257,7 +164,27 @@ export default function MoreScreen({
         contentContainerStyle={styles.content}
         showsVerticalScrollIndicator={false}
       >
-        {GROUPS.map((group) => (
+        {catalogLoading ? (
+          <View style={styles.catalogState}>
+            <Text style={styles.catalogStateText}>Loading app groups…</Text>
+          </View>
+        ) : catalogError ? (
+          <View style={styles.catalogState}>
+            <Text style={styles.catalogError}>{catalogError}</Text>
+            <TouchableOpacity
+              style={styles.retryButton}
+              onPress={() => {
+                setCatalogError("");
+                setCatalogLoading(true);
+                setCatalogRetry((retry) => retry + 1);
+              }}
+              accessibilityRole="button"
+            >
+              <Ionicons name="refresh-outline" size={16} color={theme.accent} />
+              <Text style={styles.retryText}>Try again</Text>
+            </TouchableOpacity>
+          </View>
+        ) : groups.map((group) => (
           <View key={group.key} style={styles.groupCard}>
             <View style={styles.groupHeader}>
               <View
@@ -266,49 +193,72 @@ export default function MoreScreen({
                   { backgroundColor: group.color + "22" },
                 ]}
               >
-                <Ionicons name={group.icon} size={18} color={group.color} />
+                <Ionicons
+                  name={isIoniconName(group.icon) ? group.icon : "help-circle-outline"}
+                  size={18}
+                  color={group.color}
+                />
               </View>
               <Text style={styles.groupTitle}>{group.title}</Text>
               <Text style={styles.groupCount}>{group.tiles.length}</Text>
             </View>
 
             <View style={styles.grid}>
-              {group.tiles.map((tile) => (
-                <TouchableOpacity
-                  key={tile.key}
-                  onPress={() => onOpenApp(tile.key)}
-                  activeOpacity={0.75}
-                  style={styles.tile}
-                >
-                  <View
+              {group.tiles.map((tile) => {
+                const enabled = featureAccess?.[tile.key] ?? !tile.pro;
+                const unavailable = !isAppKey(tile.key) || !enabled;
+                return (
+                  <TouchableOpacity
+                    key={tile.key}
+                    onPress={() => {
+                      if (isAppKey(tile.key) && enabled) onOpenApp(tile.key);
+                    }}
+                    disabled={unavailable}
+                    activeOpacity={0.75}
                     style={[
-                      styles.tileIconWrap,
-                      {
-                        backgroundColor: (tile.color ?? theme.accent) + "22",
-                      },
+                      styles.tile,
+                      unavailable && styles.unavailableTile,
                     ]}
                   >
-                    <Ionicons
-                      name={tile.icon}
-                      size={22}
-                      color={tile.color ?? theme.accent}
-                    />
-                  </View>
-
-                  <Text style={styles.tileTitle} numberOfLines={1}>
-                    {tile.title}
-                  </Text>
-                  <Text style={styles.tileSubtitle} numberOfLines={1}>
-                    {tile.subtitle}
-                  </Text>
-
-                  {tile.pro && (
-                    <View style={styles.proBadge}>
-                      <Text style={styles.proBadgeText}>PRO</Text>
+                    <View
+                      style={[
+                        styles.tileIconWrap,
+                        {
+                          backgroundColor: (tile.color ?? theme.accent) + "22",
+                        },
+                      ]}
+                    >
+                      <Ionicons
+                        name={
+                          isIoniconName(tile.icon)
+                            ? tile.icon
+                            : "help-circle-outline"
+                        }
+                        size={22}
+                        color={tile.color ?? theme.accent}
+                      />
                     </View>
-                  )}
-                </TouchableOpacity>
-              ))}
+
+                    <Text style={styles.tileTitle} numberOfLines={1}>
+                      {tile.title}
+                    </Text>
+                    <Text style={styles.tileSubtitle} numberOfLines={1}>
+                      {tile.subtitle}
+                    </Text>
+
+                    {tile.pro && enabled && (
+                      <View style={styles.proBadge}>
+                        <Text style={styles.proBadgeText}>PRO</Text>
+                      </View>
+                    )}
+                    {!enabled && (
+                      <View style={styles.proBadge}>
+                        <Text style={styles.proBadgeText}>LOCKED</Text>
+                      </View>
+                    )}
+                  </TouchableOpacity>
+                );
+              })}
 
               {group.tiles.length % 2 === 1 && (
                 <View style={[styles.tile, styles.tilePlaceholder]} />
@@ -415,6 +365,32 @@ function createStyles(theme: ThemeColors) {
     backButton: { padding: 8, marginLeft: -8 },
     headerTitle: { fontSize: 17, fontWeight: "700", color: theme.text },
     content: { padding: 16, paddingBottom: 40 },
+    catalogState: {
+      alignItems: "center",
+      justifyContent: "center",
+      gap: 10,
+      minHeight: 120,
+      padding: 18,
+    },
+    catalogStateText: {
+      color: theme.secondaryText,
+      fontSize: 13,
+      textAlign: "center",
+    },
+    catalogError: {
+      color: theme.danger,
+      fontSize: 13,
+      textAlign: "center",
+    },
+    retryButton: {
+      minHeight: 40,
+      flexDirection: "row",
+      alignItems: "center",
+      justifyContent: "center",
+      gap: 6,
+      paddingHorizontal: 12,
+    },
+    retryText: { color: theme.accent, fontSize: 13, fontWeight: "700" },
 
     groupCard: {
       backgroundColor: theme.surface,
@@ -462,6 +438,7 @@ function createStyles(theme: ThemeColors) {
       borderColor: theme.border,
       position: "relative",
     },
+    unavailableTile: { opacity: 0.55 },
     tilePlaceholder: {
       backgroundColor: "transparent",
       borderColor: "transparent",

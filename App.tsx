@@ -36,6 +36,8 @@ import MemoryGame from "./src/components/Games/MemoryGame";
 import TicTacToeGame from "./src/components/Games/TicTacToeGame";
 import TwentyFortyEightGame from "./src/components/Games/TwentyFortyEightGame";
 import ChessGame from "./src/components/Games/ChessGame";
+import CarromGame from "./src/components/Games/CarromGame";
+import CarRacingGame from "./src/components/Games/CarRacingGame";
 import MoreScreen, { type AppKey } from "./src/screens/MoreScreen";
 import ComingSoon from "./src/screens/ComingSoon";
 import HistoryAssistantScreen from "./src/screens/HistoryAssistantScreen";
@@ -63,7 +65,6 @@ import {
   subscribeToMessageStatus,
   subscribeToUsers,
   unregisterPushTokenOnServer,
-  updateAvatarOnServer,
 } from "./src/services/service";
 import {
   deleteAccount,
@@ -75,11 +76,11 @@ import {
 import {
   appendMessage,
   clearAll,
-  clearMyUserId,
   flushPending,
   loadAuthToken,
   loadCachedUsers,
   loadCurrentUser,
+  loadPendingUserPreferences,
   loadKnownNames,
   loadLastMessages,
   loadLastMessageTimes,
@@ -102,6 +103,8 @@ import {
   saveCurrentUser,
   saveAuthToken,
   saveCachedUsers,
+  savePendingUserPreferences,
+  clearPendingUserPreferences,
   saveLastCloseAt,
   saveLastOnlineSnapshot,
   saveLastSeenAt,
@@ -148,9 +151,19 @@ async function syncPendingActivity(socket: Socket): Promise<void> {
 
 async function syncUserPreferences(
   socket: Socket,
+  userId: string,
   localPreferences: UserPreferences,
   applyPreferences: (preferences: UserPreferences) => Promise<void>,
 ): Promise<void> {
+  const pendingPreferences = await loadPendingUserPreferences(userId);
+  if (pendingPreferences) {
+    const saved = await saveUserPreferences(socket, pendingPreferences);
+    if (!saved.ok) throw new Error(saved.error);
+    await clearPendingUserPreferences(userId);
+    await applyPreferences(pendingPreferences);
+    return;
+  }
+
   const result = await getUserPreferences(socket);
   if (!result.ok) throw new Error(result.error);
   if (result.preferences) {
@@ -192,6 +205,16 @@ const APP_META: Record<
     title: "Chess",
     subtitle: "Play vs AI, 2 friends locally, or online with a friend (Pro).",
     icon: "extension-puzzle-outline",
+  },
+  carrom: {
+    title: "Carrom",
+    subtitle: "Pocket coins in a local two-player match.",
+    icon: "ellipse-outline",
+  },
+  "car-race": {
+    title: "Car Racing",
+    subtitle: "Dodge traffic and beat your best distance.",
+    icon: "game-controller-outline",
   },
   assistant: {
     title: "Secure AI Mini",
@@ -303,6 +326,7 @@ function AppContent() {
   const myUserIdRef = useRef("");
   const currentUserRef = useRef<User | null>(null);
   const usersRef = useRef(users);
+  const userDirectoryVersionRef = useRef(0);
   const knownNamesRef = useRef(knownNames);
   const selectedUserIdRef = useRef<string | null>(null);
   const receivedIdsRef = useRef<Set<string>>(new Set());
@@ -342,6 +366,30 @@ function AppContent() {
       myUserIdRef.current = user.id;
     }
   }, []);
+
+  const refreshSignedInUser = useCallback(
+    async (token: string) => {
+      const verifiedUser = await getSignedInUser(token);
+      const current = currentUserRef.current;
+      if (
+        !verifiedUser ||
+        !current ||
+        authTokenRef.current !== token ||
+        current.id !== verifiedUser.id
+      ) {
+        return;
+      }
+
+      const refreshedUser: User = {
+        ...current,
+        ...verifiedUser,
+        phone: verifiedUser.phone ?? current.phone,
+      };
+      updateCurrentUser(refreshedUser);
+      await saveCurrentUser(refreshedUser);
+    },
+    [updateCurrentUser],
+  );
 
   const trackScreen = useCallback(
     async (screen: string) => {
@@ -598,22 +646,29 @@ function AppContent() {
     let mounted = true;
 
     (async () => {
-      // ✅ WEB GUARD: notifications are not available on web
       if (Platform.OS !== "web") {
-        await initializeNotifications();
-
-        try {
-          const senderId = await getMessageNotificationSenderId();
-          if (senderId) pendingDeepLinkUserIdRef.current = senderId;
-        } catch (e) {
-          console.warn("launch notification read failed:", e);
-        }
-      }
-
-      const bioEnabled = await AsyncStorage.getItem("biometric_enabled");
-      if (bioEnabled === "true") {
-        setBiometricEnabled(true);
-        setIsLocked(true);
+        void initializeNotifications().catch((error) =>
+          console.warn("Notification initialization failed:", error),
+        );
+        void getMessageNotificationSenderId()
+          .then((senderId) => {
+            if (!mounted || !senderId) return;
+            if (currentUserRef.current && socketRef.current?.connected) {
+              const target = usersRef.current.find(
+                (user) => user.id === senderId,
+              ) ?? {
+                id: senderId,
+                name: knownNamesRef.current[senderId] ?? "User",
+                online: false,
+              };
+              void openConversation(target);
+              return;
+            }
+            pendingDeepLinkUserIdRef.current = senderId;
+          })
+          .catch((error: unknown) =>
+            console.warn("Could not read the launch notification:", error),
+          );
       }
 
       const [
@@ -626,6 +681,7 @@ function AppContent() {
         storedSeenUserIds,
         storedAuthToken,
         storedCurrentUser,
+        bioEnabled,
       ] = await Promise.all([
         loadMessages(),
         loadUnread(),
@@ -636,9 +692,14 @@ function AppContent() {
         loadSeenUserIds(),
         loadAuthToken(),
         loadCurrentUser(),
+        AsyncStorage.getItem("biometric_enabled"),
       ]);
 
       if (!mounted) return;
+      if (bioEnabled === "true") {
+        setBiometricEnabled(true);
+        setIsLocked(true);
+      }
 
       const localUser = storedCurrentUser;
       const hasProfile = !!storedAuthToken && !!localUser;
@@ -708,31 +769,19 @@ function AppContent() {
       setMessages(storedMessages);
       setKnownNames(cleanedNames);
 
-      if (hasProfile && localUser) {
+      if (hasProfile && localUser && storedAuthToken) {
         const normalized: User = {
           ...localUser,
         };
         myUserIdRef.current = normalized.id;
         authTokenRef.current = storedAuthToken;
-        let restoredUser = normalized;
-        try {
-          const verifiedUser = await getSignedInUser(storedAuthToken);
-          if (verifiedUser) {
-            restoredUser = {
-              ...normalized,
-              ...verifiedUser,
-              phone: verifiedUser.phone ?? normalized.phone,
-            };
-          }
-        } catch (restoreError) {
-          console.warn("[auth] Could not refresh the saved session:", restoreError);
-        }
-        myUserIdRef.current = restoredUser.id;
-        updateCurrentUser(restoredUser);
-        joinedNameRef.current = restoredUser.name;
+        updateCurrentUser(normalized);
+        joinedNameRef.current = normalized.name;
         joinedOnceRef.current = true;
-        await saveCurrentUser(normalized);
         setNeedsOnboarding(false);
+        void refreshSignedInUser(storedAuthToken).catch((refreshError) =>
+          console.warn("[auth] Could not refresh the saved session:", refreshError),
+        );
       } else {
         updateCurrentUser(null);
         authTokenRef.current = null;
@@ -750,7 +799,6 @@ function AppContent() {
         setInitialized(true);
 
         const savedName = joinedNameRef.current;
-        const savedPhone = phoneRef.current;
         const signedInUserId = myUserIdRef.current;
         if (!savedName || !signedInUserId) {
           setError("Sign in to connect to SecureChat.");
@@ -763,13 +811,7 @@ function AppContent() {
         }
 
         try {
-          const result = await joinUser(
-            client,
-            savedName,
-            signedInUserId,
-            profilePicRef.current ?? undefined,
-            savedPhone,
-          );
+          const result = await joinUser(client);
 
           if (!result.ok) {
             setReconnecting(true);
@@ -783,16 +825,35 @@ function AppContent() {
             return;
           }
 
+          if (result.users) {
+            userDirectoryVersionRef.current += 1;
+            setUsers(result.users);
+            void saveCachedUsers(result.user.id, result.users).catch(
+              (cacheError) =>
+                console.warn("Could not cache the user directory:", cacheError),
+            );
+          }
           setConnected(true);
           myUserIdRef.current = result.user.id;
-          const stableUser: User = result.user;
+          const currentUser = currentUserRef.current;
+          const stableUser: User = {
+            ...result.user,
+            avatar:
+              result.user.avatar ??
+              (currentUser?.id === result.user.id ? currentUser.avatar : undefined),
+          };
           updateCurrentUser(stableUser);
           setReconnecting(false);
-          setError("");
+          setError(result.directoryError ?? "");
           await saveCurrentUser(stableUser);
           try {
             const localPreferences = await setPreferenceOwner(stableUser.id);
-            await syncUserPreferences(client, localPreferences, applyUserPreferences);
+            await syncUserPreferences(
+              client,
+              stableUser.id,
+              localPreferences,
+              applyUserPreferences,
+            );
           } catch (preferenceError) {
             console.error(
               "Could not synchronize account appearance settings:",
@@ -859,32 +920,71 @@ function AppContent() {
       };
 
       const onDisconnect = () => {
+        userDirectoryVersionRef.current += 1;
         setConnected(false);
+        liveUserIdsRef.current = new Set();
         setUsers((previous) =>
           previous.map((user) => ({ ...user, online: false })),
         );
       };
       const onConnectError = (connectError: Error) => {
+        userDirectoryVersionRef.current += 1;
         setConnected(false);
+        liveUserIdsRef.current = new Set();
+        setUsers((previous) =>
+          previous.map((user) => ({ ...user, online: false })),
+        );
         setInitialized(true);
-        if (
+        const sessionExpired =
           connectError.message.includes("Session expired") ||
-          connectError.message.includes("Authentication required")
-        ) {
+          connectError.message.includes("Authentication required");
+        if (sessionExpired) {
           authTokenRef.current = null;
           client.auth = {};
           client.disconnect();
           void saveAuthToken(null);
           updateCurrentUser(null);
+          setOnboardingError("Your session expired. Please sign in again.");
           setNeedsOnboarding(true);
+          return;
         }
+        setReconnecting(true);
+        setError(
+          "Could not connect to the SecureChat API. Check the server address and make sure the backend is running.",
+        );
       };
 
       client.on("connect", onConnect);
       client.on("disconnect", onDisconnect);
       client.on("connect_error", onConnectError);
+      const onFeatureAccessUpdate = (payload: {
+        featureKey?: unknown;
+        enabled?: unknown;
+      }) => {
+        if (
+          typeof payload?.featureKey !== "string" ||
+          typeof payload.enabled !== "boolean"
+        ) {
+          return;
+        }
+        const current = currentUserRef.current;
+        if (!current) return;
+        const updated: User = {
+          ...current,
+          featureAccess: {
+            ...current.featureAccess,
+            [payload.featureKey]: payload.enabled,
+          },
+        };
+        updateCurrentUser(updated);
+        void saveCurrentUser(updated).catch((saveError) =>
+          console.warn("[feature-access] Could not save updated access:", saveError),
+        );
+      };
+      client.on("user:feature-access:update", onFeatureAccessUpdate);
 
       const unsubscribeUsers = subscribeToUsers(client, (list) => {
+        userDirectoryVersionRef.current += 1;
         setUsers(list);
         const ownerId = myUserIdRef.current;
         if (ownerId) {
@@ -1128,6 +1228,7 @@ function AppContent() {
         client.off("connect", onConnect);
         client.off("disconnect", onDisconnect);
         client.off("connect_error", onConnectError);
+        client.off("user:feature-access:update", onFeatureAccessUpdate);
         client.disconnect();
       };
       if (hasProfile) client.connect();
@@ -1148,6 +1249,7 @@ function AppContent() {
     openConversation,
     setPreferenceOwner,
     applyUserPreferences,
+    refreshSignedInUser,
   ]);
 
   useEffect(() => {
@@ -1277,9 +1379,11 @@ function AppContent() {
         phone,
       };
 
-      await saveAuthToken(session.token);
-      await AsyncStorage.setItem(USER_PHONE_KEY, phone);
-      await saveCurrentUser(user);
+      await Promise.all([
+        saveAuthToken(session.token),
+        AsyncStorage.setItem(USER_PHONE_KEY, phone),
+        saveCurrentUser(user),
+      ]);
       authTokenRef.current = session.token;
       myUserIdRef.current = user.id;
       phoneRef.current = phone;
@@ -1287,6 +1391,9 @@ function AppContent() {
       joinedOnceRef.current = true;
       updateCurrentUser(user);
       setProfilePic(user.avatar ?? null);
+      void refreshSignedInUser(session.token).catch((refreshError) =>
+        console.warn("[auth] Could not refresh the signed-in user:", refreshError),
+      );
 
       const s = socketRef.current;
       if (!s) throw new Error("Chat connection is not ready. Please retry.");
@@ -1325,19 +1432,21 @@ function AppContent() {
     setError("");
 
     try {
-      const result = await joinUser(
-        socket,
-        name,
-        myUserIdRef.current,
-        profilePicRef.current ?? undefined,
-        phoneRef.current ?? undefined,
-      );
+      const result = await joinUser(socket);
       if (!result.ok) {
         setConnected(false);
         setError(result.error);
         return;
       }
 
+      if (result.users) {
+        userDirectoryVersionRef.current += 1;
+        setUsers(result.users);
+        void saveCachedUsers(result.user.id, result.users).catch(
+          (cacheError) =>
+            console.warn("Could not cache the user directory:", cacheError),
+        );
+      }
       setConnected(true);
       myUserIdRef.current = result.user.id;
       const stableUser: User = result.user;
@@ -1345,10 +1454,16 @@ function AppContent() {
       joinedNameRef.current = name;
       joinedOnceRef.current = true;
       updateCurrentUser(stableUser);
+      setError(result.directoryError ?? "");
       await saveCurrentUser(stableUser);
       try {
         const localPreferences = await setPreferenceOwner(stableUser.id);
-        await syncUserPreferences(socket, localPreferences, applyUserPreferences);
+        await syncUserPreferences(
+          socket,
+          stableUser.id,
+          localPreferences,
+          applyUserPreferences,
+        );
       } catch (preferenceError) {
         console.error(
           "Could not synchronize account appearance settings:",
@@ -1411,15 +1526,17 @@ function AppContent() {
       s.emit("leave", { userId: user.id });
     }
     if (token) {
-      try {
-        await signOut(token);
-      } catch (err) {
+      void signOut(token).catch((err) => {
         console.warn("Server sign-out failed:", err);
-      }
+        if (authTokenRef.current === null) {
+          setOnboardingError(
+            "You are signed out on this device, but server sign-out could not be confirmed.",
+          );
+        }
+      });
     }
 
     authTokenRef.current = null;
-    await saveAuthToken(null);
     joinedNameRef.current = "";
     selectedUserIdRef.current = null;
     receivedIdsRef.current = new Set();
@@ -1437,15 +1554,7 @@ function AppContent() {
       retryTimerRef.current = null;
     }
 
-    await clearAll();
-    await clearMyUserId();
     setShowAdmin(false);
-    await AsyncStorage.removeItem("biometric_enabled");
-    await AsyncStorage.removeItem("profile_pic");
-    await AsyncStorage.removeItem(USER_PHONE_KEY);
-
-    setProfilePic(null);
-
     updateCurrentUser(null);
     setSelectedUser(null);
     setAutoCall(null);
@@ -1458,13 +1567,27 @@ function AppContent() {
     setError("");
     setReconnecting(false);
     setIsLocked(false);
+    setNeedsOnboarding(true);
+    setOnboardingError("");
 
     s?.disconnect();
     if (s) s.auth = {};
 
     setOnboardingError("");
     setOnboardingSaving(false);
-    setNeedsOnboarding(true);
+    try {
+      await Promise.all([
+        saveAuthToken(null),
+        clearAll(),
+        AsyncStorage.multiRemove(["biometric_enabled", USER_PHONE_KEY]),
+        setProfilePic(null),
+      ]);
+    } catch (cleanupError) {
+      console.error("Could not clear local sign-out data:", cleanupError);
+      setOnboardingError(
+        "You are signed out, but some local data could not be cleared.",
+      );
+    }
   }
 
   const allContacts = useMemo<User[]>(() => {
@@ -1480,7 +1603,7 @@ function AppContent() {
     for (const u of users) {
       if (selfIds.has(u.id)) continue;
 
-      byId.set(u.id, { ...u, online: connected && u.online === true });
+      byId.set(u.id, { ...u, online: u.online === true });
     }
 
     const knownIds = new Set<string>([
@@ -1520,7 +1643,6 @@ function AppContent() {
   }, [
     users,
     myUser,
-    connected,
     lastMessages,
     lastMessageTimes,
     knownNames,
@@ -1629,6 +1751,16 @@ function AppContent() {
               )
             }
           />
+        ) : activeApp === "carrom" ? (
+          <CarromGame
+            onBack={() => setActiveApp(null)}
+            onGameComplete={trackGameCompletion}
+          />
+        ) : activeApp === "car-race" ? (
+          <CarRacingGame
+            onBack={() => setActiveApp(null)}
+            onGameComplete={trackGameCompletion}
+          />
         ) : activeApp === "summarize" && myUser ? (
           <SummaryScreen
             socket={socket}
@@ -1648,12 +1780,14 @@ function AppContent() {
             connected={connected}
             onBack={() => setActiveApp(null)}
             onChange={async (next) => {
-              if (!socket.connected) {
-                throw new Error("SecureChat is offline. Reconnect and try again.");
-              }
+              const ownerId = myUser?.id;
+              if (!ownerId) throw new Error("Sign in to save your settings.");
+              await savePendingUserPreferences(ownerId, next);
+              await applyUserPreferences(next);
+              if (!socket.connected) return true;
               const result = await saveUserPreferences(socket, next);
               if (!result.ok) throw new Error(result.error);
-              await applyUserPreferences(next);
+              await clearPendingUserPreferences(ownerId);
               return true;
             }}
           />
@@ -1680,13 +1814,14 @@ function AppContent() {
         )
       ) : showAdmin ? (
         <AdminManagementScreen
-          token={authTokenRef.current ?? ""}
+          socket={socket}
           onBack={() => setShowAdmin(false)}
         />
       ) : showMore ? (
         <MoreScreen
           onBack={() => setShowMore(false)}
           onOpenApp={(key) => setActiveApp(key)}
+          featureAccess={myUser?.featureAccess}
           isAdmin={myUser?.isAdmin === true && !!authTokenRef.current}
           onOpenAdmin={() => {
             setShowMore(false);
@@ -1771,8 +1906,12 @@ function AppContent() {
           onSelectUser={openConversation}
           onLeave={handleLeave}
           onOpenProfile={() => setShowProfile(true)}
+          onOpenSummary={() => setActiveApp("summarize")}
           onCallUser={(user, mode) => {
             void openConversation(user, { autoCall: mode });
+          }}
+          onRequestLastSeen={(userId) => {
+            if (socket.connected) requestLastSeen(socket, userId);
           }}
           unreadCounts={unreadCounts}
           lastMessages={lastMessages}

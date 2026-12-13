@@ -31,11 +31,13 @@ type Props = {
   onSelectUser: (user: User) => void;
   onLeave: () => void;
   onOpenProfile: () => void;
+  onOpenSummary: () => void;
   unreadCounts?: Record<string, number>;
   lastMessages?: Record<string, string>;
 
   // <-- NEW: forwarded to UserList so the profile sheet can start calls
   onCallUser?: (user: User, mode: CallMode) => void;
+  onRequestLastSeen?: (userId: string) => void;
   lastSeenMap?: Record<string, string>;
 };
 
@@ -101,9 +103,11 @@ export default function Home({
   onSelectUser,
   onLeave,
   onOpenProfile,
+  onOpenSummary,
   unreadCounts = {},
   lastMessages = {},
   onCallUser,               // <-- NEW
+  onRequestLastSeen,
   lastSeenMap = {},         // <-- NEW
 }: Props) {
   const [tab, setTab] = useState<Tab>("all");
@@ -150,9 +154,7 @@ export default function Home({
 
   const visibleUsers =
     tab === "online"
-      ? connected
-        ? users.filter((user) => user.online)
-        : []
+      ? users.filter((user) => user.online)
       : users;
 
   return (
@@ -176,29 +178,41 @@ export default function Home({
             </Text>
           </View>
 
-          <TouchableOpacity
-            style={styles.menuButton}
-            onPress={onOpenProfile}
-            activeOpacity={0.7}
-            accessibilityRole="button"
-            accessibilityLabel="Open profile and settings"
-          >
-            {hasValidAvatar ? (
-              <Image
-                source={{ uri: ownAvatarUri as string }}
-                style={styles.profilePicSmall}
-                onError={() => setAvatarFailed(true)}
-              />
-            ) : (
-              <View style={styles.menuIconWrapper}>
-                <Ionicons
-                  name="ellipsis-vertical"
-                  size={22}
-                  color={theme.text}
+          <View style={styles.headerActions}>
+            <TouchableOpacity
+              style={styles.summaryButton}
+              onPress={onOpenSummary}
+              activeOpacity={0.7}
+              accessibilityRole="button"
+              accessibilityLabel="Open activity summary"
+            >
+              <Ionicons name="sparkles-outline" size={17} color={theme.accent} />
+              <Text style={styles.summaryButtonText}>Summary</Text>
+            </TouchableOpacity>
+            <TouchableOpacity
+              style={styles.menuButton}
+              onPress={onOpenProfile}
+              activeOpacity={0.7}
+              accessibilityRole="button"
+              accessibilityLabel="Open profile and settings"
+            >
+              {hasValidAvatar ? (
+                <Image
+                  source={{ uri: ownAvatarUri as string }}
+                  style={styles.profilePicSmall}
+                  onError={() => setAvatarFailed(true)}
                 />
-              </View>
-            )}
-          </TouchableOpacity>
+              ) : (
+                <View style={styles.menuIconWrapper}>
+                  <Ionicons
+                    name="ellipsis-vertical"
+                    size={22}
+                    color={theme.text}
+                  />
+                </View>
+              )}
+            </TouchableOpacity>
+          </View>
         </View>
 
         <View style={styles.tabBar}>
@@ -213,7 +227,7 @@ export default function Home({
                 tab === "online" && styles.tabLabelActive,
               ]}
             >
-              Online ({connected ? onlineCount : 0})
+              Online ({onlineCount})
             </Text>
           </TouchableOpacity>
           <TouchableOpacity
@@ -232,14 +246,25 @@ export default function Home({
           </TouchableOpacity>
         </View>
 
+        {!!error && (
+          <View style={styles.connectionNotice}>
+            <Ionicons
+              name={connected ? "alert-circle-outline" : "cloud-offline-outline"}
+              size={17}
+              color={theme.error}
+            />
+            <Text style={styles.connectionNoticeText}>{error}</Text>
+          </View>
+        )}
+
         <View style={styles.userListContainer}>
           <UserList
             users={visibleUsers}
             currentUserId={currentUser.id}
-            currentUserName={currentUser.name}
             onSelectUser={onSelectUser}
             onCallUser={onCallUser}          /* <-- NEW */
             lastSeenMap={lastSeenMap}        /* <-- NEW */
+            onRequestLastSeen={onRequestLastSeen}
             unreadCounts={unreadCounts}
             lastMessages={lastMessages}
           />
@@ -280,6 +305,17 @@ function createStyles(theme: ThemeColors) {
     smallLogo: { width: 30, height: 30 },
     brand: { fontSize: 21, fontWeight: "800", color: theme.text },
     subtitle: { fontSize: 12, color: theme.secondaryText, marginTop: 4 },
+    headerActions: { flexDirection: "row", alignItems: "center", gap: 8 },
+    summaryButton: {
+      height: 40,
+      flexDirection: "row",
+      alignItems: "center",
+      gap: 6,
+      paddingHorizontal: 10,
+      borderRadius: 20,
+      backgroundColor: theme.surface,
+    },
+    summaryButtonText: { color: theme.accent, fontSize: 12, fontWeight: "700" },
     menuButton: {
       width: 40,
       height: 40,
@@ -308,6 +344,19 @@ function createStyles(theme: ThemeColors) {
       borderBottomWidth: StyleSheet.hairlineWidth,
       borderBottomColor: theme.border,
       backgroundColor: theme.background,
+    },
+    connectionNotice: {
+      flexDirection: "row",
+      alignItems: "center",
+      gap: 8,
+      paddingHorizontal: 16,
+      paddingVertical: 10,
+      backgroundColor: theme.surface,
+    },
+    connectionNoticeText: {
+      flex: 1,
+      color: theme.error,
+      fontSize: 12,
     },
     tab: {
       paddingHorizontal: 14,

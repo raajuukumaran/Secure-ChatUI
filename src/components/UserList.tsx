@@ -15,16 +15,16 @@ import {
 import { Ionicons } from "@expo/vector-icons";
 import type { User } from "../types/chat";
 import { useTheme } from "../context/ThemeContext";
-import UserProfileSheet from "./UserProfileSheet";
+import UserProfileSheet, { formatRelativeTime } from "./UserProfileSheet";
 
 type CallMode = "audio" | "video";
 
 type Props = {
   users: User[];
   currentUserId: string;
-  currentUserName?: string;
   onSelectUser: (user: User) => void;
   onCallUser?: (user: User, mode: CallMode) => void;
+  onRequestLastSeen?: (userId: string) => void;
   unreadCounts?: Record<string, number>;
   lastMessages?: Record<string, string>;
   lastSeenMap?: Record<string, string>;
@@ -69,17 +69,23 @@ const themes = {
 
 type ThemeColors = (typeof themes)["light"];
 
-function isValidAvatarUri(uri: string | null | undefined): uri is string {
-  if (!uri) return false;
-  if (uri === "null" || uri === "undefined") return false;
-  if (uri.trim().length === 0) return false;
-  if (uri.startsWith("data:image")) return true;
-  if (uri.startsWith("file://")) return true;
-  if (uri.startsWith("http://")) return true;
-  if (uri.startsWith("https://")) return true;
-  if (uri.startsWith("content://")) return true;
-  if (uri.startsWith("ph://")) return true;
-  return false;
+function normalizeAvatarUri(uri: string | null | undefined): string | null {
+  const normalized = uri?.trim();
+  if (!normalized || normalized === "null" || normalized === "undefined") {
+    return null;
+  }
+  const lowerCaseUri = normalized.toLowerCase();
+  if (
+    lowerCaseUri.startsWith("data:image") ||
+    lowerCaseUri.startsWith("file://") ||
+    lowerCaseUri.startsWith("http://") ||
+    lowerCaseUri.startsWith("https://") ||
+    lowerCaseUri.startsWith("content://") ||
+    lowerCaseUri.startsWith("ph://")
+  ) {
+    return normalized;
+  }
+  return null;
 }
 
 function UserAvatar({
@@ -99,8 +105,14 @@ function UserAvatar({
   onLongPress: () => void;
   accessibilityLabel: string;
 }) {
-  const [failed, setFailed] = useState(false);
-  const showImage = isValidAvatarUri(user.avatar) && !failed;
+  const [failedAvatar, setFailedAvatar] = useState<{
+    userId: string;
+    uri: string;
+  } | null>(null);
+  const avatarUri = normalizeAvatarUri(user.avatar);
+  const showImage =
+    avatarUri !== null &&
+    (failedAvatar?.userId !== user.id || failedAvatar.uri !== avatarUri);
 
   return (
     <TouchableOpacity
@@ -111,11 +123,11 @@ function UserAvatar({
       accessibilityLabel={accessibilityLabel}
       style={{ position: "relative", width: 48, height: 48 }}
     >
-      {showImage ? (
+      {showImage && avatarUri ? (
         <Image
-          source={{ uri: user.avatar as string }}
+          source={{ uri: avatarUri }}
           style={{ width: 48, height: 48, borderRadius: 24 }}
-          onError={() => setFailed(true)}
+          onError={() => setFailedAvatar({ userId: user.id, uri: avatarUri })}
         />
       ) : (
         <View
@@ -157,9 +169,9 @@ function UserAvatar({
 export default function UserList({
   users,
   currentUserId,
-  currentUserName,
   onSelectUser,
   onCallUser,
+  onRequestLastSeen,
   unreadCounts = {},
   lastMessages = {},
   lastSeenMap = {},
@@ -180,16 +192,12 @@ export default function UserList({
 
   const filteredUsers = useMemo(() => {
     const query = search.trim().toLowerCase();
-    const safeMyName = (currentUserName ?? "").trim().toLowerCase();
 
     return users.filter((user) => {
       if (user.id === currentUserId) return false;
-      if (safeMyName && (user.name ?? "").trim().toLowerCase() === safeMyName) {
-        return false;
-      }
       return (user.name ?? "").toLowerCase().includes(query);
     });
-  }, [users, currentUserId, currentUserName, search]);
+  }, [users, currentUserId, search]);
 
   const getDynamicAvatarColor = () => {
     const palettes = {
@@ -201,7 +209,10 @@ export default function UserList({
     return isDark ? palettes[chatTheme].dark : palettes[chatTheme].light;
   };
 
-  const openProfile = (user: User) => setProfileUser(user);
+  const openProfile = (user: User) => {
+    setProfileUser(user);
+    onRequestLastSeen?.(user.id);
+  };
   const closeProfile = () => setProfileUser(null);
 
   const handleMessage = (user: User) => {
@@ -277,6 +288,7 @@ export default function UserList({
           const unread = Math.max(0, unreadCounts[item.id] ?? 0);
           const preview = lastMessages[item.id] || "Tap to chat";
           const isOnline = item.online === true;
+          const lastSeenAt = lastSeenMap[item.id] ?? item.lastSeenAt ?? null;
 
           return (
             <View style={styles.userRow}>
@@ -323,6 +335,11 @@ export default function UserList({
                   >
                     {preview}
                   </Text>
+                  {!isOnline && lastSeenAt && (
+                    <Text style={styles.lastSeenText} numberOfLines={1}>
+                      Last seen {formatRelativeTime(lastSeenAt)}
+                    </Text>
+                  )}
                 </View>
 
                 <View style={styles.trailing}>
@@ -353,7 +370,11 @@ export default function UserList({
         visible={profileUser !== null}
         user={profileUser}
         isOnline={profileUser?.online === true}
-        lastSeenAt={profileUser ? lastSeenMap[profileUser.id] ?? null : null}
+        lastSeenAt={
+          profileUser
+            ? lastSeenMap[profileUser.id] ?? profileUser.lastSeenAt ?? null
+            : null
+        }
         unread={profileUser ? unreadCounts[profileUser.id] ?? 0 : 0}
         onClose={closeProfile}
         onMessage={handleMessage}
@@ -429,6 +450,7 @@ function createStyles(theme: ThemeColors) {
       fontSize: 12,
       color: theme.secondaryText,
     },
+    lastSeenText: { marginTop: 2, fontSize: 10, color: theme.mutedText },
     unreadPreview: { color: theme.text, fontWeight: "600" },
     trailing: {
       minWidth: 24,

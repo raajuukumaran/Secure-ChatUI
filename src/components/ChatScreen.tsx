@@ -784,8 +784,27 @@ export default function ChatScreen({
   const downloadMedia = useCallback(async (msg: Message) => {
     if (!msg.mediaUri) return;
     try {
-      const perm = await MediaLibrary.requestPermissionsAsync();
-      if (!perm.granted) {
+      const ext =
+        msg.kind === "image" ? "jpg" : msg.kind === "video" ? "mp4" : "m4a";
+      const filename = `securechat-${msg.id.replace(/[^a-zA-Z0-9_-]/g, "")}.${ext}`;
+
+      if (Platform.OS === "web") {
+        const response = await fetch(msg.mediaUri);
+        if (!response.ok) throw new Error("Media download failed.");
+        const objectUrl = URL.createObjectURL(await response.blob());
+        const link = document.createElement("a");
+        link.href = objectUrl;
+        link.download = filename;
+        link.style.display = "none";
+        document.body.appendChild(link);
+        link.click();
+        link.remove();
+        window.setTimeout(() => URL.revokeObjectURL(objectUrl), 1000);
+        return;
+      }
+
+      const permission = await MediaLibrary.requestPermissionsAsync();
+      if (!permission.granted) {
         Alert.alert(
           "Permission needed",
           "Allow media access to save this file.",
@@ -793,19 +812,18 @@ export default function ChatScreen({
         return;
       }
 
-      const ext =
-        msg.kind === "image" ? "jpg" : msg.kind === "video" ? "mp4" : "m4a";
-      const base64 = msg.mediaUri.split(",")[1];
-      if (!base64) {
+      const separator = msg.mediaUri.indexOf(",");
+      const base64 = separator >= 0 ? msg.mediaUri.slice(separator + 1) : "";
+      if (!base64 || !FileSystem.cacheDirectory) {
         setError("Media is not downloadable.");
         return;
       }
 
-      const path = `${FileSystem.cacheDirectory}sc-${msg.id}.${ext}`;
+      const path = `${FileSystem.cacheDirectory}${filename}`;
       await FileSystem.writeAsStringAsync(path, base64, {
         encoding: FileSystem.EncodingType.Base64,
       });
-      await MediaLibrary.createAssetAsync(path);
+      await MediaLibrary.Asset.create(path);
       Alert.alert("Saved", "The file was saved to your gallery.");
     } catch (err) {
       console.warn("Download failed:", err);

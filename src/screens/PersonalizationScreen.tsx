@@ -130,39 +130,28 @@ export default function PersonalizationScreen({
         ? "Wallpapers"
         : "Font size";
 
-  const hasChanges =
-    draftPreferences.appTheme !== preferences.appTheme ||
-    draftPreferences.chatTheme !== preferences.chatTheme ||
-    draftPreferences.wallpaper !== preferences.wallpaper ||
-    draftPreferences.fontSize !== preferences.fontSize;
-
   const update = (patch: Partial<UserPreferences>) => {
     if (saving) return;
+    const next = { ...draftPreferences, ...patch };
     setDraftState({
       source: preferences,
-      value: { ...draftPreferences, ...patch },
+      value: next,
     });
     setError("");
-  };
-
-  const applyChanges = async () => {
-    if (!connected || saving || !hasChanges) return;
     setSaving(true);
-    setError("");
-    try {
-      if (!(await onChange(draftPreferences))) {
-        setError("SecureChat is offline. Reconnect and try again.");
-      }
-    } catch (caught) {
-      console.error("Could not save appearance settings:", caught);
-      setError(
-        caught instanceof Error
-          ? caught.message
-          : "Your settings could not be saved. Please try again.",
-      );
-    } finally {
-      setSaving(false);
-    }
+    void onChange(next)
+      .then((saved) => {
+        if (!saved) setError("Your settings could not be saved. Please try again.");
+      })
+      .catch((caught: unknown) => {
+        console.error("Could not save appearance settings:", caught);
+        setError(
+          caught instanceof Error
+            ? caught.message
+            : "Your settings could not be saved. Please try again.",
+        );
+      })
+      .finally(() => setSaving(false));
   };
 
   return (
@@ -358,30 +347,11 @@ export default function PersonalizationScreen({
       <View style={styles.applyBar}>
         <Text style={styles.applyHint}>
           {!connected
-            ? "Sign in and reconnect to save your changes."
-            : hasChanges
-              ? "Your changes are not saved yet."
-              : "Your settings are up to date."}
+              ? "Changes save on this device and sync when SecureChat reconnects."
+              : saving
+                ? "Saving your settings…"
+                : "Changes are saved automatically to your account."}
         </Text>
-        <TouchableOpacity
-          onPress={() => void applyChanges()}
-          disabled={!connected || saving || !hasChanges}
-          style={[
-            styles.applyButton,
-            (!connected || saving || !hasChanges) && styles.applyButtonDisabled,
-          ]}
-          accessibilityRole="button"
-          accessibilityLabel="Apply appearance changes"
-          accessibilityState={{
-            disabled: !connected || saving || !hasChanges,
-          }}
-        >
-          {saving ? (
-            <ActivityIndicator color="#FFFFFF" />
-          ) : (
-            <Text style={styles.applyButtonText}>Apply changes</Text>
-          )}
-        </TouchableOpacity>
       </View>
     </SafeAreaView>
   );
@@ -488,15 +458,6 @@ function createStyles(theme: ThemeColors) {
       fontSize: 12,
       textAlign: "center",
     },
-    applyButton: {
-      minHeight: 48,
-      alignItems: "center",
-      justifyContent: "center",
-      borderRadius: 13,
-      backgroundColor: theme.accent,
-    },
-    applyButtonDisabled: { opacity: 0.45 },
-    applyButtonText: { color: "#FFFFFF", fontSize: 15, fontWeight: "700" },
     accountNote: {
       flexDirection: "row",
       gap: 9,
