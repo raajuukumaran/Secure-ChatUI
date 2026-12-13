@@ -16,12 +16,14 @@ import {
   Platform,
   StatusBar,
   StyleSheet,
-  Text,
-  TextInput,
   TouchableOpacity,
   View,
   useColorScheme,
 } from "react-native";
+import {
+  ScaledText as Text,
+  ScaledTextInput as TextInput,
+} from "./ScaledText";
 
 import { SafeAreaView } from "react-native-safe-area-context";
 import { Ionicons } from "@expo/vector-icons";
@@ -43,8 +45,16 @@ import * as MediaLibrary from "expo-media-library";
 import CallManager, { type CallManagerHandle } from "./CallManager";
 import type { Message, User } from "../types/chat";
 import { sendPrivateMessage } from "../services/service";
+import {
+  MAX_MEDIA_DATA_URI_LENGTH,
+  readUriAsBase64,
+} from "../services/media";
 import { appendMessage, enqueueOutbound } from "../services/storage";
-import { useTheme, getChatColors } from "../context/ThemeContext";
+import {
+  getChatColors,
+  getChatWallpaperColor,
+  useTheme,
+} from "../context/ThemeContext";
 
 type Props = {
   socket: Socket;
@@ -292,7 +302,7 @@ export default function ChatScreen({
   const callManagerRef = useRef<CallManagerHandle | null>(null);
 
   const systemColorScheme = useColorScheme();
-  const { appTheme, chatTheme } = useTheme();
+  const { appTheme, chatTheme, wallpaper } = useTheme();
 
   const isDark =
     appTheme === "system"
@@ -302,17 +312,22 @@ export default function ChatScreen({
   const theme: ThemeColors = isDark ? themes.dark : themes.light;
 
   const dynamicMyBubbleColor = getChatColors(chatTheme, isDark);
+  const dynamicChatBackgroundColor = getChatWallpaperColor(wallpaper, isDark);
 
   const styles = useMemo(() => {
     const base = createStyles(theme);
     return {
       ...base,
+      messageList: {
+        ...base.messageList,
+        backgroundColor: dynamicChatBackgroundColor,
+      },
       myBubble: {
         ...base.myBubble,
         backgroundColor: dynamicMyBubbleColor,
       },
     };
-  }, [theme, dynamicMyBubbleColor]);
+  }, [theme, dynamicChatBackgroundColor, dynamicMyBubbleColor]);
 
   // ── autoCall: fire the call once on mount ──
   useEffect(() => {
@@ -536,16 +551,18 @@ export default function ChatScreen({
   // ── Photo / Video picker ──
   const pickMedia = useCallback(
     async (type: "image" | "video") => {
-      if (!connected || sending || uploading) return;
+      if (sending || uploading) return;
       setAttachOpen(false);
       try {
-        const perm = await ImagePicker.requestMediaLibraryPermissionsAsync();
-        if (!perm.granted) {
-          Alert.alert(
-            "Permission needed",
-            "Allow photo access to send media.",
-          );
-          return;
+        if (Platform.OS !== "web") {
+          const perm = await ImagePicker.requestMediaLibraryPermissionsAsync();
+          if (!perm.granted) {
+            Alert.alert(
+              "Permission needed",
+              "Allow photo access to send media.",
+            );
+            return;
+          }
         }
 
         const result = await ImagePicker.launchImageLibraryAsync({
@@ -557,6 +574,7 @@ export default function ChatScreen({
           quality: type === "image" ? 0.4 : 0.3,
           videoMaxDuration: 15,
           videoQuality: ImagePicker.UIImagePickerControllerQualityType.Low,
+          base64: type === "image",
         });
         if (result.canceled || !result.assets[0]) return;
 
@@ -568,17 +586,17 @@ export default function ChatScreen({
         setUploading(true);
         setError("");
 
-        const base64 = await FileSystem.readAsStringAsync(uri, {
-          encoding: FileSystem.EncodingType.Base64,
-        });
+        const base64 =
+          type === "image"
+            ? result.assets[0].base64 ?? (await readUriAsBase64(uri))
+            : await readUriAsBase64(uri);
         const mime =
           type === "image"
-            ? `data:${result.assets[0].mimeType?.startsWith("image/") ? result.assets[0].mimeType : "image/jpeg"};base64,`
+            ? "data:image/jpeg;base64,"
             : `data:${result.assets[0].mimeType?.startsWith("video/") ? result.assets[0].mimeType : "video/mp4"};base64,`;
         const mediaUri = `${mime}${base64}`;
 
-        const MAX_B64 = 5_500_000;
-        if (mediaUri.length > MAX_B64) {
+        if (mediaUri.length > MAX_MEDIA_DATA_URI_LENGTH) {
           setError(
             type === "image"
               ? "Image is too large. Pick a smaller one."
@@ -632,12 +650,12 @@ export default function ChatScreen({
         setUploading(false);
       }
     },
-    [connected, sending, uploading, socket, selectedUser.id, scrollToLatest],
+    [sending, uploading, socket, selectedUser.id, scrollToLatest],
   );
 
   // ── Voice recording (expo-audio) ──
   const startRecording = useCallback(async () => {
-    if (!connected || isRecording) return;
+    if (isRecording) return;
     try {
       const perm = await AudioModule.requestRecordingPermissionsAsync();
       if (!perm.granted) {
@@ -666,7 +684,7 @@ export default function ChatScreen({
       console.warn("Recording start failed:", err);
       setError("Could not start recording.");
     }
-  }, [connected, isRecording, recorder]);
+  }, [isRecording, recorder]);
 
   const stopRecordingAndSend = useCallback(async () => {
     if (!isRecording) return;
@@ -690,13 +708,10 @@ export default function ChatScreen({
       if (duration < 1) return;
 
       setUploading(true);
-      const base64 = await FileSystem.readAsStringAsync(uri, {
-        encoding: FileSystem.EncodingType.Base64,
-      });
+      const base64 = await readUriAsBase64(uri);
       const mediaUri = `data:audio/m4a;base64,${base64}`;
 
-      const MAX_B64 = 5_500_000;
-      if (mediaUri.length > MAX_B64) {
+      if (mediaUri.length > MAX_MEDIA_DATA_URI_LENGTH) {
         setError("Voice message is too long. Try a shorter one.");
         return;
       }
@@ -1127,10 +1142,10 @@ export default function ChatScreen({
               <TouchableOpacity
                 style={[
                   styles.sendButton,
-                  (!connected || sending) && styles.disabledButton,
+                  sending && styles.disabledButton,
                 ]}
                 onPress={() => void sendMessage()}
-                disabled={!connected || sending}
+                disabled={sending}
                 activeOpacity={0.7}
                 accessibilityRole="button"
                 accessibilityLabel="Send message"
@@ -1141,7 +1156,7 @@ export default function ChatScreen({
               <TouchableOpacity
                 onPress={() => void startRecording()}
                 style={styles.iconButton}
-                disabled={!connected || uploading}
+                disabled={uploading}
                 accessibilityLabel="Record voice message"
               >
                 <Ionicons

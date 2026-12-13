@@ -6,12 +6,14 @@ import {
   Pressable,
   ScrollView,
   StyleSheet,
-  Text,
-  TextInput,
   TouchableOpacity,
   View,
   useColorScheme,
 } from "react-native";
+import {
+  ScaledText as Text,
+  ScaledTextInput as TextInput,
+} from "../ScaledText";
 import { SafeAreaView, useSafeAreaInsets } from "react-native-safe-area-context";
 import { Ionicons } from "@expo/vector-icons";
 import FastTranslator from "fast-mlkit-translate-text";

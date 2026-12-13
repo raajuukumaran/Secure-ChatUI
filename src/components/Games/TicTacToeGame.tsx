@@ -8,20 +8,22 @@ import {
   Pressable,
   StatusBar,
   StyleSheet,
-  Text,
   TouchableOpacity,
   View,
   useColorScheme,
 } from "react-native";
+import { ScaledText as Text } from "../ScaledText";
 import { SafeAreaView } from "react-native-safe-area-context";
 import { Ionicons } from "@expo/vector-icons";
 import AsyncStorage from "@react-native-async-storage/async-storage";
 
 import { useTheme } from "../../context/ThemeContext";
+import type { GameCompletionDraft } from "../../types/history";
 
 type Props = {
   onBack: () => void;
   onUpgrade?: (feature?: string) => void;
+  onGameComplete?: (result: GameCompletionDraft) => void;
 };
 
 type Cell = "X" | "O" | null;
@@ -298,7 +300,11 @@ function CoinTossScreen({
   );
 }
 
-export default function TicTacToeGame({ onBack, onUpgrade }: Props) {
+export default function TicTacToeGame({
+  onBack,
+  onUpgrade,
+  onGameComplete,
+}: Props) {
   const systemColorScheme = useColorScheme();
   const { appTheme } = useTheme();
   const isDark =
@@ -324,6 +330,7 @@ export default function TicTacToeGame({ onBack, onUpgrade }: Props) {
   const timerRef = useRef<ReturnType<typeof setInterval> | null>(null);
   const aiTurnRef = useRef<"X" | "O" | null>(null);
   const timeoutHandledRef = useRef(false);
+  const completionRecordedRef = useRef(false);
   const hintTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   // In AI mode, human plays whichever side they were assigned by the toss.
@@ -372,6 +379,7 @@ export default function TicTacToeGame({ onBack, onUpgrade }: Props) {
       setTurn("X");
       setBoard(Array(9).fill(null));
       setStatus("playing");
+      completionRecordedRef.current = false;
       setWinLine(null);
       setAiThinking(false);
       setSecondsLeft(TURN_SECONDS);
@@ -396,6 +404,7 @@ export default function TicTacToeGame({ onBack, onUpgrade }: Props) {
       clearHint();
       aiTurnRef.current = null;
       timeoutHandledRef.current = false;
+      completionRecordedRef.current = false;
       setBoard(Array(9).fill(null));
       setTurn("X");
       setStatus("playing");
@@ -415,6 +424,24 @@ export default function TicTacToeGame({ onBack, onUpgrade }: Props) {
       clearTimer();
       clearHint();
       setStatus(finalStatus);
+      if (!completionRecordedRef.current) {
+        completionRecordedRef.current = true;
+        const humanWon =
+          (finalStatus === "won-x" && humanIs === "X") ||
+          (finalStatus === "won-o" && humanIs === "O");
+        onGameComplete?.({
+          gameKey: "tictactoe",
+          result:
+            finalStatus === "draw"
+              ? "draw"
+              : mode === "ai"
+                ? humanWon
+                  ? "won"
+                  : "lost"
+                : "completed",
+          details: { mode, outcome: finalStatus },
+        });
+      }
       if (mode !== "ai") return;
       if (finalStatus === "won-x") {
         // X won. If human is X, that's a win; otherwise a loss.
@@ -458,7 +485,7 @@ export default function TicTacToeGame({ onBack, onUpgrade }: Props) {
         });
       }
     },
-    [mode, stats, persistStats, clearTimer, clearHint, humanIs],
+    [mode, stats, persistStats, clearTimer, clearHint, humanIs, onGameComplete],
   );
 
   useEffect(() => {

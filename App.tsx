@@ -14,11 +14,11 @@ import {
   Easing,
   Platform, // ✅ NEW
   StyleSheet,
-  Text,
   View,
   TouchableOpacity,
   useColorScheme,
 } from "react-native";
+import { ScaledText as Text } from "./src/components/ScaledText";
 import { GestureHandlerRootView } from "react-native-gesture-handler";
 import { SafeAreaProvider, SafeAreaView } from "react-native-safe-area-context";
 import NetInfo from "@react-native-community/netinfo";
@@ -38,18 +38,26 @@ import TwentyFortyEightGame from "./src/components/Games/TwentyFortyEightGame";
 import ChessGame from "./src/components/Games/ChessGame";
 import MoreScreen, { type AppKey } from "./src/screens/MoreScreen";
 import ComingSoon from "./src/screens/ComingSoon";
+import HistoryAssistantScreen from "./src/screens/HistoryAssistantScreen";
+import PersonalizationScreen from "./src/screens/PersonalizationScreen";
+import SummaryScreen from "./src/screens/SummaryScreen";
+import AdminManagementScreen from "./src/screens/AdminManagementScreen";
 import { ThemeProvider, useTheme } from "./src/context/ThemeContext";
 
 import {
   createChatSocket,
+  getUserPreferences,
   getHistory,
   joinUser,
+  recordGameCompletion,
+  recordScreenActivity,
   registerPushTokenOnServer,
   requestLastSeen,
   sendDelivered,
   sendLastSeen,
   sendPrivateMessage,
   sendSeen,
+  saveUserPreferences,
   subscribeToLastSeen,
   subscribeToMessages,
   subscribeToMessageStatus,
@@ -70,6 +78,7 @@ import {
   clearMyUserId,
   flushPending,
   loadAuthToken,
+  loadCachedUsers,
   loadCurrentUser,
   loadKnownNames,
   loadLastMessages,
@@ -77,23 +86,29 @@ import {
   loadLastOnlineSnapshot,
   loadLastSeenMap,
   loadMessages,
+  loadPendingActivity,
   loadPendingOutbound,
   loadPushToken,
   loadSeenUserIds,
   loadUnread,
+  mergeMessages,
   queueSaveKnownNames,
   queueSaveLastMessages,
   queueSaveLastMessageTimes,
   queueSaveUnread,
   removePendingOutbound,
+  removePendingActivity,
+  queuePendingActivity,
   saveCurrentUser,
   saveAuthToken,
+  saveCachedUsers,
   saveLastCloseAt,
   saveLastOnlineSnapshot,
   saveLastSeenAt,
   saveLastSeenMap,
   savePushToken,
   saveSeenUserIds,
+  updateStoredMessageStatus,
 } from "./src/services/storage";
 import {
   addMessageNotificationResponseListener,
@@ -103,11 +118,48 @@ import {
   showMessageNotification,
 } from "./src/services/notifications";
 import type { Message, User } from "./src/types/chat";
+import type { GameCompletion, GameCompletionDraft, PendingActivity } from "./src/types/history";
+import type { UserPreferences } from "./src/types/preferences";
 import TranslationScreen from "./src/components/Ai-tools/TranslationScreen";
 import VoiceNotesScreen from "./src/components/Ai-tools/VoiceNotesScreen";
 
 const USER_PHONE_KEY = "user_phone";
 const USE_NATIVE_ANIMATIONS = Platform.OS !== "web";
+const AnimatedScaledText = Animated.createAnimatedComponent(Text);
+
+function createActivityId(): string {
+  return `${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
+}
+
+async function syncPendingActivity(socket: Socket): Promise<void> {
+  const pending = await loadPendingActivity();
+  for (const activity of pending) {
+    const result =
+      activity.kind === "screen"
+        ? await recordScreenActivity(socket, activity.screen, activity.id)
+        : await recordGameCompletion(socket, activity.completion);
+    if (!result.ok) {
+      console.warn("[activity] Queued activity sync failed:", result.error);
+      break;
+    }
+    await removePendingActivity(activity.id);
+  }
+}
+
+async function syncUserPreferences(
+  socket: Socket,
+  localPreferences: UserPreferences,
+  applyPreferences: (preferences: UserPreferences) => Promise<void>,
+): Promise<void> {
+  const result = await getUserPreferences(socket);
+  if (!result.ok) throw new Error(result.error);
+  if (result.preferences) {
+    await applyPreferences(result.preferences);
+    return;
+  }
+  const saved = await saveUserPreferences(socket, localPreferences);
+  if (!saved.ok) throw new Error(saved.error);
+}
 
 type CallMode = "audio" | "video";
 
@@ -142,10 +194,9 @@ const APP_META: Record<
     icon: "extension-puzzle-outline",
   },
   assistant: {
-    title: "AI Assistant",
-    subtitle: "Chat, reminders and voice prompts powered by AI.",
+    title: "Secure AI Mini",
+    subtitle: "Your private SecureChat assistant.",
     icon: "chatbubble-ellipses-outline",
-    pro: true,
   },
   translate: {
     title: "Translate",
@@ -155,7 +206,7 @@ const APP_META: Record<
   },
   summarize: {
     title: "Summarize",
-    subtitle: "Summarize long conversations instantly.",
+    subtitle: "Get a private overview of recent SecureChat activity.",
     icon: "document-text-outline",
     pro: true,
   },
@@ -167,17 +218,17 @@ const APP_META: Record<
   },
   "chat-themes": {
     title: "Chat Themes",
-    subtitle: "More chat color themes are coming soon.",
+    subtitle: "Choose your app and chat colors.",
     icon: "color-palette-outline",
   },
   wallpapers: {
     title: "Wallpapers",
-    subtitle: "Custom wallpapers for your chats — coming soon.",
+    subtitle: "Choose a background for your conversations.",
     icon: "image-outline",
   },
   "font-size": {
     title: "Font Size",
-    subtitle: "Adjust chat font size — coming soon.",
+    subtitle: "Make conversation text easier to read.",
     icon: "text-outline",
   },
   "cloud-backup": {
@@ -207,7 +258,13 @@ export default function App() {
 }
 
 function AppContent() {
-  const { setAppTheme, setChatTheme, setProfilePic, profilePic } = useTheme();
+  const {
+    applyUserPreferences,
+    preferences,
+    setPreferenceOwner,
+    setProfilePic,
+    profilePic,
+  } = useTheme();
 
   const [socket, setSocket] = useState<Socket | null>(null);
   const authTokenRef = useRef<string | null>(null);
@@ -231,6 +288,7 @@ function AppContent() {
 
   const [showProfile, setShowProfile] = useState(false);
   const [showMore, setShowMore] = useState(false);
+  const [showAdmin, setShowAdmin] = useState(false);
   const [activeApp, setActiveApp] = useState<AppKey | null>(null);
   const [isLocked, setIsLocked] = useState(false);
   const [biometricEnabled, setBiometricEnabled] = useState(false);
@@ -264,6 +322,12 @@ function AppContent() {
     profilePicRef.current = profilePic;
   }, [profilePic]);
 
+  useEffect(() => {
+    void setPreferenceOwner(myUser?.id ?? null).catch((error) =>
+      console.error("Could not load account appearance settings:", error),
+    );
+  }, [myUser?.id, setPreferenceOwner]);
+
   const phoneRef = useRef<string | null>(null);
 
   useEffect(() => {
@@ -278,6 +342,70 @@ function AppContent() {
       myUserIdRef.current = user.id;
     }
   }, []);
+
+  const trackScreen = useCallback(
+    async (screen: string) => {
+      const eventId = createActivityId();
+      const pending: PendingActivity = { id: eventId, kind: "screen", screen };
+      if (!socket || !connected) {
+        await queuePendingActivity(pending);
+        return;
+      }
+      const result = await recordScreenActivity(socket, screen, eventId);
+      if (!result.ok) {
+        console.warn("[activity] Screen visit queued:", result.error);
+        await queuePendingActivity(pending);
+      }
+    },
+    [connected, socket],
+  );
+
+  const trackGameCompletion = useCallback(
+    async (game: GameCompletionDraft) => {
+      const eventId = createActivityId();
+      const completion: GameCompletion = { ...game, eventId };
+      const pending: PendingActivity = {
+        id: eventId,
+        kind: "game",
+        completion,
+      };
+      try {
+        if (!socket || !connected) {
+          await queuePendingActivity(pending);
+          return;
+        }
+        const result = await recordGameCompletion(socket, completion);
+        if (!result.ok) {
+          console.warn("[activity] Game result queued:", result.error);
+          await queuePendingActivity(pending);
+        }
+      } catch (activityError) {
+        console.error("[activity] Game result could not be saved:", activityError);
+        await queuePendingActivity(pending);
+      }
+    },
+    [connected, socket],
+  );
+
+  const screenKey =
+    activeApp ??
+    (showMore
+      ? "more"
+      : showProfile
+        ? "profile"
+        : selectedUser
+          ? "chat"
+          : "home");
+  const trackedScreenRef = useRef("");
+  useEffect(() => {
+    if (!myUser) return;
+    const visitKey = `${myUser.id}:${screenKey}`;
+    if (trackedScreenRef.current === visitKey) return;
+    trackedScreenRef.current = visitKey;
+    void trackScreen(screenKey).catch((activityError: unknown) =>
+      console.error("[activity] Screen visit could not be queued:", activityError),
+    );
+  }, [myUser, screenKey, trackScreen]);
 
   useEffect(() => {
     return () => {
@@ -331,6 +459,9 @@ function AppContent() {
         try {
           const res = await getHistory(s, user.id);
           if (res.ok && res.messages) {
+            for (const message of res.messages) {
+              receivedIdsRef.current.add(message.id);
+            }
             setMessages((prev) => {
               const byId = new Map(prev.map((m) => [m.id, m]));
               for (const m of res.messages!) byId.set(m.id, m);
@@ -339,6 +470,11 @@ function AppContent() {
                   new Date(a.time).getTime() - new Date(b.time).getTime(),
               );
             });
+            try {
+              await mergeMessages(res.messages);
+            } catch (error) {
+              console.warn("Could not cache conversation history:", error);
+            }
 
             const me = currentUserRef.current;
             if (me) {
@@ -504,34 +640,54 @@ function AppContent() {
 
       if (!mounted) return;
 
-      let signedInUser: User | null = null;
-      let sessionInvalid = false;
-      if (storedAuthToken) {
-        try {
-          signedInUser = await getSignedInUser(storedAuthToken);
-          sessionInvalid = !signedInUser;
-        } catch (error) {
-          console.warn("Could not verify saved session:", error);
-          setOnboardingError("Could not connect to verify your account.");
-        }
-      }
-
-      const savedPhone = signedInUser?.phone;
-      const offlineUser = storedCurrentUser;
-      const localUser = signedInUser ?? offlineUser;
+      const localUser = storedCurrentUser;
       const hasProfile = !!storedAuthToken && !!localUser;
+      const cachedUsers = localUser
+        ? await loadCachedUsers(localUser.id)
+        : [];
+      if (!mounted) return;
+      setUsers(cachedUsers);
 
-      if (hasProfile && (savedPhone || localUser?.phone)) {
-        phoneRef.current = savedPhone ?? localUser?.phone ?? null;
+      if (hasProfile && localUser.phone) {
+        phoneRef.current = localUser.phone;
       }
 
+      const cleanedNames = { ...storedNames };
       const cleanedPreviews = { ...storedPreviews };
       const cleanedTimes = { ...storedTimes };
       const cleanedSeen = { ...storedSeen };
       const cleanedUnread = { ...storedUnread };
 
+      for (const message of storedMessages) {
+        const peerId =
+          message.senderId === localUser?.id
+            ? message.recipientId
+            : message.senderId;
+        if (
+          message.senderId === peerId &&
+          message.senderName &&
+          (!cleanedNames[peerId] || cleanedNames[peerId] === "Unknown")
+        ) {
+          cleanedNames[peerId] = message.senderName;
+        }
+
+        const messageTime = new Date(message.time).getTime();
+        const lastMessageTime = new Date(cleanedTimes[peerId] ?? 0).getTime();
+        if (
+          Number.isFinite(messageTime) &&
+          (!Number.isFinite(lastMessageTime) || messageTime > lastMessageTime)
+        ) {
+          cleanedTimes[peerId] = message.time;
+          cleanedPreviews[peerId] =
+            message.kind === "image" ? "Photo" :
+            message.kind === "video" ? "Video" :
+            message.kind === "audio" ? "Voice message" :
+            message.text;
+        }
+      }
+
       Object.keys(cleanedPreviews).forEach((id) => {
-        if (!storedNames[id]) {
+        if (!cleanedNames[id]) {
           delete cleanedPreviews[id];
           delete cleanedTimes[id];
           delete cleanedSeen[id];
@@ -543,11 +699,14 @@ function AppContent() {
       setLastMessageTimes(cleanedTimes);
       setLastSeenMap(cleanedSeen);
       setUnreadCounts(cleanedUnread);
+      queueSaveKnownNames(cleanedNames);
+      queueSaveLastMessages(cleanedPreviews);
+      queueSaveLastMessageTimes(cleanedTimes);
 
       receivedIdsRef.current = new Set(storedMessages.map((m) => m.id));
       seenUserIdsRef.current = new Set(storedSeenUserIds);
       setMessages(storedMessages);
-      setKnownNames(storedNames);
+      setKnownNames(cleanedNames);
 
       if (hasProfile && localUser) {
         const normalized: User = {
@@ -555,32 +714,48 @@ function AppContent() {
         };
         myUserIdRef.current = normalized.id;
         authTokenRef.current = storedAuthToken;
-        updateCurrentUser(normalized);
-        joinedNameRef.current = normalized.name;
+        let restoredUser = normalized;
+        try {
+          const verifiedUser = await getSignedInUser(storedAuthToken);
+          if (verifiedUser) {
+            restoredUser = {
+              ...normalized,
+              ...verifiedUser,
+              phone: verifiedUser.phone ?? normalized.phone,
+            };
+          }
+        } catch (restoreError) {
+          console.warn("[auth] Could not refresh the saved session:", restoreError);
+        }
+        myUserIdRef.current = restoredUser.id;
+        updateCurrentUser(restoredUser);
+        joinedNameRef.current = restoredUser.name;
         joinedOnceRef.current = true;
         await saveCurrentUser(normalized);
         setNeedsOnboarding(false);
-        setInitialized(true);
       } else {
         updateCurrentUser(null);
         authTokenRef.current = null;
-        if (storedAuthToken && sessionInvalid) void saveAuthToken(null);
+        if (storedAuthToken) void saveAuthToken(null);
         setNeedsOnboarding(true);
-        setInitialized(true);
       }
 
       const client = createChatSocket(hasProfile ? storedAuthToken ?? undefined : undefined);
       socketRef.current = client;
       setSocket(client);
+      setInitialized(true);
 
       const onConnect = async () => {
-        setConnected(true);
+        setConnected(false);
         setInitialized(true);
 
         const savedName = joinedNameRef.current;
         const savedPhone = phoneRef.current;
         const signedInUserId = myUserIdRef.current;
-        if (!savedName || !savedPhone || !signedInUserId) return;
+        if (!savedName || !signedInUserId) {
+          setError("Sign in to connect to SecureChat.");
+          return;
+        }
 
         if (retryTimerRef.current) {
           clearTimeout(retryTimerRef.current);
@@ -598,7 +773,7 @@ function AppContent() {
 
           if (!result.ok) {
             setReconnecting(true);
-            setError("Unable to reconnect to SecureChat. Retrying…");
+            setError(result.error ?? "Unable to reconnect to SecureChat. Retrying…");
             if (client.connected) {
               retryTimerRef.current = setTimeout(() => {
                 retryTimerRef.current = null;
@@ -608,12 +783,22 @@ function AppContent() {
             return;
           }
 
+          setConnected(true);
           myUserIdRef.current = result.user.id;
           const stableUser: User = result.user;
           updateCurrentUser(stableUser);
           setReconnecting(false);
           setError("");
           await saveCurrentUser(stableUser);
+          try {
+            const localPreferences = await setPreferenceOwner(stableUser.id);
+            await syncUserPreferences(client, localPreferences, applyUserPreferences);
+          } catch (preferenceError) {
+            console.error(
+              "Could not synchronize account appearance settings:",
+              preferenceError,
+            );
+          }
 
           // ✅ WEB GUARD: push token registration only on native
           if (Platform.OS !== "web") {
@@ -637,6 +822,12 @@ function AppContent() {
               console.warn("[offline] Could not flush queued message:", error);
               break;
             }
+          }
+
+          try {
+            await syncPendingActivity(client);
+          } catch (activityError) {
+            console.error("[activity] Queued activity sync failed:", activityError);
           }
 
           const pendingId = pendingDeepLinkUserIdRef.current;
@@ -667,7 +858,12 @@ function AppContent() {
         }
       };
 
-      const onDisconnect = () => setConnected(false);
+      const onDisconnect = () => {
+        setConnected(false);
+        setUsers((previous) =>
+          previous.map((user) => ({ ...user, online: false })),
+        );
+      };
       const onConnectError = (connectError: Error) => {
         setConnected(false);
         setInitialized(true);
@@ -690,8 +886,16 @@ function AppContent() {
 
       const unsubscribeUsers = subscribeToUsers(client, (list) => {
         setUsers(list);
+        const ownerId = myUserIdRef.current;
+        if (ownerId) {
+          void saveCachedUsers(ownerId, list).catch((cacheError) =>
+            console.warn("Could not cache the user directory:", cacheError),
+          );
+        }
 
-        const liveIds = new Set(list.map((u) => u.id));
+        const liveIds = new Set(
+          list.filter((user) => user.online === true).map((user) => user.id),
+        );
         liveUserIdsRef.current = liveIds;
 
         const current = currentUserRef.current;
@@ -895,6 +1099,9 @@ function AppContent() {
       const unsubscribeStatus = subscribeToMessageStatus(
         client,
         ({ id, status }) => {
+          void updateStoredMessageStatus(id, status).catch((error) => {
+            console.warn("Could not cache message status:", error);
+          });
           setMessages((prev) =>
             prev.map((m) => (m.id === id ? { ...m, status } : m)),
           );
@@ -936,7 +1143,12 @@ function AppContent() {
         retryTimerRef.current = null;
       }
     };
-  }, [updateCurrentUser, openConversation]);
+  }, [
+    updateCurrentUser,
+    openConversation,
+    setPreferenceOwner,
+    applyUserPreferences,
+  ]);
 
   useEffect(() => {
     const unsub = NetInfo.addEventListener((state) => {
@@ -960,7 +1172,9 @@ function AppContent() {
     }
 
     const currentIds = new Set(
-      users.filter((u) => u.id !== myUser.id).map((u) => u.id),
+      users
+        .filter((user) => user.id !== myUser.id && user.online === true)
+        .map((user) => user.id),
     );
     const previousIds = previousUserIdsRef.current;
 
@@ -1042,14 +1256,21 @@ function AppContent() {
     phone: string;
     password: string;
     avatarUri?: string | null;
-  }) {
+  }): Promise<"registered" | "signedIn" | "failed"> {
     setOnboardingSaving(true);
     setOnboardingError("");
     try {
-      const session =
-        data.mode === "signup"
-          ? await signUp(data.name ?? "", data.phone, data.password)
-          : await signIn(data.phone, data.password);
+      if (data.mode === "signup") {
+        await signUp(
+          data.name ?? "",
+          data.phone,
+          data.password,
+          data.avatarUri ?? undefined,
+        );
+        return "registered";
+      }
+
+      const session = await signIn(data.phone, data.password);
       const phone = session.user.phone ?? data.phone;
       const user: User = {
         ...session.user,
@@ -1065,20 +1286,20 @@ function AppContent() {
       joinedNameRef.current = user.name;
       joinedOnceRef.current = true;
       updateCurrentUser(user);
-      setProfilePic(
-        data.mode === "signup" ? data.avatarUri ?? null : user.avatar ?? null,
-      );
+      setProfilePic(user.avatar ?? null);
 
       const s = socketRef.current;
       if (!s) throw new Error("Chat connection is not ready. Please retry.");
       s.auth = { token: session.token };
       s.connect();
       setNeedsOnboarding(false);
+      return "signedIn";
     } catch (err) {
       console.warn("Authentication failed:", err);
       setOnboardingError(
         err instanceof Error ? err.message : "Could not authenticate.",
       );
+      return "failed";
     } finally {
       setOnboardingSaving(false);
     }
@@ -1112,10 +1333,12 @@ function AppContent() {
         phoneRef.current ?? undefined,
       );
       if (!result.ok) {
+        setConnected(false);
         setError(result.error);
         return;
       }
 
+      setConnected(true);
       myUserIdRef.current = result.user.id;
       const stableUser: User = result.user;
 
@@ -1123,6 +1346,15 @@ function AppContent() {
       joinedOnceRef.current = true;
       updateCurrentUser(stableUser);
       await saveCurrentUser(stableUser);
+      try {
+        const localPreferences = await setPreferenceOwner(stableUser.id);
+        await syncUserPreferences(socket, localPreferences, applyUserPreferences);
+      } catch (preferenceError) {
+        console.error(
+          "Could not synchronize account appearance settings:",
+          preferenceError,
+        );
+      }
       await saveLastSeenAt(new Date().toISOString());
 
       if (messages.length === 0) {
@@ -1207,14 +1439,11 @@ function AppContent() {
 
     await clearAll();
     await clearMyUserId();
+    setShowAdmin(false);
     await AsyncStorage.removeItem("biometric_enabled");
     await AsyncStorage.removeItem("profile_pic");
-    await AsyncStorage.removeItem("app_theme");
-    await AsyncStorage.removeItem("chat_theme");
     await AsyncStorage.removeItem(USER_PHONE_KEY);
 
-    setAppTheme("system");
-    setChatTheme("default");
     setProfilePic(null);
 
     updateCurrentUser(null);
@@ -1243,8 +1472,7 @@ function AppContent() {
 
     const myId = myUser.id;
     const myLocalId = myUserIdRef.current;
-    const myNameLower = myUser.name.trim().toLowerCase();
-    const byName = new Map<string, User>();
+    const byId = new Map<string, User>();
 
     const selfIds = new Set<string>([myId]);
     if (myLocalId) selfIds.add(myLocalId);
@@ -1252,11 +1480,7 @@ function AppContent() {
     for (const u of users) {
       if (selfIds.has(u.id)) continue;
 
-      const safeName = (u.name ?? "").trim();
-      const nameKey = safeName.toLowerCase();
-      if (nameKey === myNameLower) continue;
-
-      byName.set(nameKey, { ...u, online: true });
+      byId.set(u.id, { ...u, online: connected && u.online === true });
     }
 
     const knownIds = new Set<string>([
@@ -1271,21 +1495,16 @@ function AppContent() {
 
       const name = knownNames[id];
       if (!name || name === "Unknown") continue;
+      if (byId.has(id)) continue;
 
-      const safeName = name.trim();
-      const nameKey = safeName.toLowerCase();
-      if (nameKey === myNameLower) continue;
-
-      if (byName.has(nameKey)) continue;
-
-      byName.set(nameKey, {
+      byId.set(id, {
         id,
-        name: safeName,
+        name: name.trim(),
         online: false,
       });
     }
 
-    const arr = Array.from(byName.values());
+    const arr = Array.from(byId.values());
     arr.sort((a, b) => {
       const ta = lastMessageTimes[a.id];
       const tb = lastMessageTimes[b.id];
@@ -1298,7 +1517,15 @@ function AppContent() {
       return a.name.localeCompare(b.name);
     });
     return arr;
-  }, [users, myUser, lastMessages, lastMessageTimes, knownNames, lastSeenMap]);
+  }, [
+    users,
+    myUser,
+    connected,
+    lastMessages,
+    lastMessageTimes,
+    knownNames,
+    lastSeenMap,
+  ]);
 
   const onlineCount = useMemo(
     () => allContacts.filter((u) => u.online).length,
@@ -1306,7 +1533,7 @@ function AppContent() {
   );
 
   if (!initialized || !socket) {
-    return <ConnectingScreen />;
+    return <AppLoadingScreen />;
   }
 
   if (isLocked) {
@@ -1331,7 +1558,7 @@ function AppContent() {
       <OnboardingScreen
         saving={onboardingSaving}
         errorText={onboardingError}
-        onSubmit={(data) => void handleOnboardingSubmit(data)}
+        onSubmit={handleOnboardingSubmit}
       />
     );
   }
@@ -1345,15 +1572,35 @@ function AppContent() {
       )}
 
       {activeApp ? (
-        activeApp === "snake" ? (
+        activeApp === "assistant" ? (
+          myUser ? (
+            <HistoryAssistantScreen
+              socket={socket}
+              currentUser={myUser}
+              connected={connected}
+              onBack={() => setActiveApp(null)}
+              onReconnect={() => {
+                if (socket.connected) socket.disconnect();
+                socket.connect();
+              }}
+            />
+          ) : (
+            <ComingSoon
+              title="Secure AI Mini"
+              onBack={() => setActiveApp(null)}
+            />
+          )
+        ) : activeApp === "snake" ? (
           <SnakeGame
             onBack={() => setActiveApp(null)}
             socket={socket}
             currentUser={myUser ?? undefined}
+            onGameComplete={trackGameCompletion}
           />
         ) : activeApp === "tictactoe" ? (
           <TicTacToeGame
             onBack={() => setActiveApp(null)}
+            onGameComplete={trackGameCompletion}
             onUpgrade={(feature) =>
               Alert.alert(
                 "Upgrade to Pro",
@@ -1362,18 +1609,53 @@ function AppContent() {
             }
           />
         ) : activeApp === "2048" ? (
-          <TwentyFortyEightGame onBack={() => setActiveApp(null)} />
+          <TwentyFortyEightGame
+            onBack={() => setActiveApp(null)}
+            onGameComplete={trackGameCompletion}
+          />
         ) : activeApp === "memory" ? (
-          <MemoryGame onBack={() => setActiveApp(null)} />
+          <MemoryGame
+            onBack={() => setActiveApp(null)}
+            onGameComplete={trackGameCompletion}
+          />
         ) : activeApp === "chess" ? (
           <ChessGame
             onBack={() => setActiveApp(null)}
+            onGameComplete={trackGameCompletion}
             onUpgrade={(feature) =>
               Alert.alert(
                 "Upgrade to Pro",
                 `${feature ?? "This feature"} requires SecureChat Pro.`,
               )
             }
+          />
+        ) : activeApp === "summarize" && myUser ? (
+          <SummaryScreen
+            socket={socket}
+            currentUser={myUser}
+            connected={connected}
+            onBack={() => setActiveApp(null)}
+          />
+        ) : (
+          activeApp === "chat-themes" ||
+          activeApp === "wallpapers" ||
+          activeApp === "font-size"
+        ) ? (
+          <PersonalizationScreen
+            key={activeApp}
+            initialSection={activeApp}
+            preferences={preferences}
+            connected={connected}
+            onBack={() => setActiveApp(null)}
+            onChange={async (next) => {
+              if (!socket.connected) {
+                throw new Error("SecureChat is offline. Reconnect and try again.");
+              }
+              const result = await saveUserPreferences(socket, next);
+              if (!result.ok) throw new Error(result.error);
+              await applyUserPreferences(next);
+              return true;
+            }}
           />
         ) : activeApp === "translate" ? (
           <TranslationScreen onBack={() => setActiveApp(null)} />
@@ -1396,10 +1678,20 @@ function AppContent() {
             }
           />
         )
+      ) : showAdmin ? (
+        <AdminManagementScreen
+          token={authTokenRef.current ?? ""}
+          onBack={() => setShowAdmin(false)}
+        />
       ) : showMore ? (
         <MoreScreen
           onBack={() => setShowMore(false)}
           onOpenApp={(key) => setActiveApp(key)}
+          isAdmin={myUser?.isAdmin === true && !!authTokenRef.current}
+          onOpenAdmin={() => {
+            setShowMore(false);
+            setShowAdmin(true);
+          }}
           onSignOut={() => void handleLeave()}
           onDeleteAccount={() => void handleDeleteAccount()}
         />
@@ -1409,6 +1701,7 @@ function AppContent() {
           currentUser={myUser}
           onBack={() => setShowProfile(false)}
           onLeave={handleLeave}
+          onDeleteAccount={() => void handleDeleteAccount()}
           onOpenMore={() => setShowMore(true)}
         />
       ) : myUser && selectedUser ? (
@@ -1418,7 +1711,9 @@ function AppContent() {
           selectedUser={selectedUser}
           messages={messages}
           connected={connected}
-          otherUserOnline={users.some((u) => u.id === selectedUser.id)}
+          otherUserOnline={users.some(
+            (user) => user.id === selectedUser.id && user.online === true,
+          )}
           otherUserLastSeenAt={lastSeenMap[selectedUser.id] ?? null}
           autoCall={autoCall ?? undefined}
           onAutoCallConsumed={() => setAutoCall(null)}
@@ -1427,6 +1722,36 @@ function AppContent() {
           onLocalMessage={(message) => {
             receivedIdsRef.current.add(message.id);
             void appendMessage(message);
+            const peerId =
+              message.senderId === myUser?.id
+                ? message.recipientId
+                : message.senderId;
+            const peerName =
+              users.find((user) => user.id === peerId)?.name ??
+              knownNames[peerId];
+            if (peerName) {
+              setKnownNames((previous) => {
+                if (previous[peerId] === peerName) return previous;
+                const next = { ...previous, [peerId]: peerName };
+                queueSaveKnownNames(next);
+                return next;
+              });
+            }
+            const preview =
+              message.kind === "image" ? "Photo" :
+              message.kind === "video" ? "Video" :
+              message.kind === "audio" ? "Voice message" :
+              message.text;
+            setLastMessages((previous) => {
+              const next = { ...previous, [peerId]: preview };
+              queueSaveLastMessages(next);
+              return next;
+            });
+            setLastMessageTimes((previous) => {
+              const next = { ...previous, [peerId]: message.time };
+              queueSaveLastMessageTimes(next);
+              return next;
+            });
             setMessages((current) =>
               current.some((item) => item.id === message.id)
                 ? current
@@ -1457,7 +1782,7 @@ function AppContent() {
         <SafeAreaView style={styles.loading} edges={["top", "bottom"]}>
           <ActivityIndicator size="large" color="#168553" />
           <Text style={styles.loadingText}>
-            {reconnecting ? "Reconnecting to SecureChat…" : "Finishing setup…"}
+            {reconnecting ? "Reconnecting…" : "Loading saved chats…"}
           </Text>
         </SafeAreaView>
       )}
@@ -1465,15 +1790,15 @@ function AppContent() {
   );
 }
 
-function ConnectingScreen() {
+function AppLoadingScreen() {
   const systemColorScheme = useColorScheme();
   const { appTheme } = useTheme();
 
   const isDark =
     appTheme === "system" ? systemColorScheme === "dark" : appTheme === "dark";
 
-  const theme = isDark ? connectingThemes.dark : connectingThemes.light;
-  const styles = useMemo(() => createConnectingStyles(theme), [theme]);
+  const theme = isDark ? loadingThemes.dark : loadingThemes.light;
+  const styles = useMemo(() => createLoadingStyles(theme), [theme]);
 
   const rotation = useRef(new Animated.Value(0)).current;
   const pulse = useRef(new Animated.Value(0)).current;
@@ -1597,9 +1922,9 @@ function ConnectingScreen() {
 
         <Text style={styles.brand}>SecureChat</Text>
 
-        <Animated.Text style={[styles.caption, { opacity: textFade }]}>
-          Connecting to SecureChat
-        </Animated.Text>
+        <AnimatedScaledText style={[styles.caption, { opacity: textFade }]}>
+          Loading saved chats
+        </AnimatedScaledText>
 
         <View style={styles.dotsRow}>
           <Animated.View style={[styles.dot, { opacity: dot1 }]} />
@@ -1608,12 +1933,12 @@ function ConnectingScreen() {
         </View>
       </View>
 
-      <Text style={styles.hint}>Establishing a secure connection…</Text>
+      <Text style={styles.hint}>Restoring your local conversations…</Text>
     </SafeAreaView>
   );
 }
 
-const connectingThemes = {
+const loadingThemes = {
   light: {
     background: "#FFFFFF",
     brand: "#153C2B",
@@ -1634,9 +1959,9 @@ const connectingThemes = {
   },
 };
 
-type ConnectingTheme = typeof connectingThemes.light;
+type LoadingTheme = typeof loadingThemes.light;
 
-function createConnectingStyles(theme: ConnectingTheme) {
+function createLoadingStyles(theme: LoadingTheme) {
   return StyleSheet.create({
     safe: {
       flex: 1,

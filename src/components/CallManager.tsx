@@ -15,12 +15,12 @@ import {
   Pressable,
   StatusBar,
   StyleSheet,
-  Text,
   View,
   useWindowDimensions,
   NativeEventEmitter,
   NativeModules,
 } from "react-native";
+import { ScaledText as Text } from "./ScaledText";
 
 import {
   SafeAreaView,

@@ -1,5 +1,6 @@
 import React from "react";
-import { View, Text, StyleSheet } from "react-native";
+import { View, StyleSheet } from "react-native";
+import { ScaledText as Text } from "../ScaledText";
 
 export default function TranslationScreenWeb({ onBack }: { onBack: () => void }) {
   return (

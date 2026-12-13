@@ -10,18 +10,24 @@ import {
   ScrollView,
   StatusBar,
   StyleSheet,
-  Text,
-  TextInput,
   TouchableOpacity,
   useColorScheme,
   View,
 } from "react-native";
+import {
+  ScaledText as Text,
+  ScaledTextInput as TextInput,
+} from "./ScaledText";
 import { SafeAreaView } from "react-native-safe-area-context";
 import { Ionicons } from "@expo/vector-icons";
 import * as ImagePicker from "expo-image-picker";
-import * as FileSystem from "expo-file-system/legacy";
 
 import { useTheme } from "../context/ThemeContext";
+import {
+  createImageDataUri,
+  MAX_MEDIA_DATA_URI_LENGTH,
+  readUriAsBase64,
+} from "../services/media";
 
 type Props = {
   saving: boolean;
@@ -32,7 +38,7 @@ type Props = {
     phone: string;
     password: string;
     avatarUri?: string | null;
-  }) => void;
+  }) => Promise<"registered" | "signedIn" | "failed">;
 };
 
 /* ---------- Country list ---------- */
@@ -160,10 +166,13 @@ export default function OnboardingScreen({
   const [country, setCountry] = useState<Country>(DEFAULT_COUNTRY);
   const [countryPickerOpen, setCountryPickerOpen] = useState(false);
   const [localError, setLocalError] = useState("");
+  const [localSuccess, setLocalSuccess] = useState("");
   const [avatarFailed, setAvatarFailed] = useState(false);
-  const [mode, setMode] = useState<"signup" | "login">("signup");
+  const [mode, setMode] = useState<"signup" | "login">("login");
   const [password, setPassword] = useState("");
   const [passwordConfirm, setPasswordConfirm] = useState("");
+  const [passwordVisible, setPasswordVisible] = useState(false);
+  const [passwordConfirmVisible, setPasswordConfirmVisible] = useState(false);
 
   const avatarUri =
     profilePic && !avatarFailed && profilePic.startsWith("data:image")
@@ -176,14 +185,19 @@ export default function OnboardingScreen({
       allowsEditing: true,
       aspect: [1, 1],
       quality: 0.15,
+      base64: true,
     });
     if (result.canceled || !result.assets[0]) return;
 
     try {
-      const base64 = await FileSystem.readAsStringAsync(result.assets[0].uri, {
-        encoding: FileSystem.EncodingType.Base64,
-      });
-      setProfilePic(`data:image/jpeg;base64,${base64}`);
+      const asset = result.assets[0];
+      const base64 = asset.base64 ?? (await readUriAsBase64(asset.uri));
+      const imageUri = createImageDataUri(base64);
+      if (imageUri.length > MAX_MEDIA_DATA_URI_LENGTH) {
+        setLocalError("Image is too large. Pick a smaller one.");
+        return;
+      }
+      setProfilePic(imageUri);
       setAvatarFailed(false);
     } catch (err) {
       console.warn("Failed to encode avatar:", err);
@@ -196,9 +210,10 @@ export default function OnboardingScreen({
     setAvatarFailed(false);
   };
 
-  const handleSubmit = () => {
+  const handleSubmit = async () => {
     Keyboard.dismiss();
     setLocalError("");
+    setLocalSuccess("");
 
     const trimmedName = name.trim();
     if (mode === "signup") {
@@ -229,13 +244,20 @@ export default function OnboardingScreen({
 
     const fullPhone = `${country.dial}${localDigits}`;
 
-    onSubmit({
+    const result = await onSubmit({
       mode,
       ...(mode === "signup" ? { name: trimmedName } : {}),
       phone: fullPhone,
       password,
       ...(mode === "signup" ? { avatarUri: avatarUri ?? null } : {}),
     });
+
+    if (result === "registered") {
+      setMode("login");
+      setPassword("");
+      setPasswordConfirm("");
+      setLocalSuccess("Account created. Please sign in to continue.");
+    }
   };
 
   const initials = name.trim().charAt(0).toUpperCase() || "?";
@@ -394,50 +416,92 @@ export default function OnboardingScreen({
             <Text style={styles.label}>
               Password <Text style={styles.required}>*</Text>
             </Text>
-            <TextInput
-              style={styles.input}
-              placeholder="At least 8 characters"
-              placeholderTextColor={theme.mutedText}
-              value={password}
-              onChangeText={setPassword}
-              autoCapitalize="none"
-              autoCorrect={false}
-              secureTextEntry
-              textContentType={mode === "signup" ? "newPassword" : "password"}
-              autoComplete={mode === "signup" ? "new-password" : "current-password"}
-              maxLength={128}
-              returnKeyType={mode === "signup" ? "next" : "go"}
-              onSubmitEditing={mode === "login" ? handleSubmit : undefined}
-              accessibilityLabel="Password"
-            />
+            <View style={styles.passwordInputWrap}>
+              <TextInput
+                style={[styles.input, styles.passwordInput]}
+                placeholder="At least 8 characters"
+                placeholderTextColor={theme.mutedText}
+                value={password}
+                onChangeText={setPassword}
+                autoCapitalize="none"
+                autoCorrect={false}
+                secureTextEntry={!passwordVisible}
+                textContentType={mode === "signup" ? "newPassword" : "password"}
+                autoComplete={mode === "signup" ? "new-password" : "current-password"}
+                maxLength={128}
+                returnKeyType={mode === "signup" ? "next" : "go"}
+                onSubmitEditing={mode === "login" ? handleSubmit : undefined}
+                accessibilityLabel="Password"
+              />
+              <TouchableOpacity
+                onPress={() => setPasswordVisible((visible) => !visible)}
+                style={styles.passwordVisibilityButton}
+                accessibilityRole="button"
+                accessibilityLabel={passwordVisible ? "Hide password" : "Show password"}
+              >
+                <Ionicons
+                  name={passwordVisible ? "eye-off-outline" : "eye-outline"}
+                  size={21}
+                  color={theme.secondaryText}
+                />
+              </TouchableOpacity>
+            </View>
 
             {mode === "signup" && (
               <>
                 <Text style={styles.label}>
                   Confirm password <Text style={styles.required}>*</Text>
                 </Text>
-                <TextInput
-                  style={styles.input}
-                  placeholder="Enter your password again"
-                  placeholderTextColor={theme.mutedText}
-                  value={passwordConfirm}
-                  onChangeText={setPasswordConfirm}
-                  autoCapitalize="none"
-                  autoCorrect={false}
-                  secureTextEntry
-                  textContentType="newPassword"
-                  autoComplete="new-password"
-                  maxLength={128}
-                  returnKeyType="go"
-                  onSubmitEditing={handleSubmit}
-                  accessibilityLabel="Confirm password"
-                />
+                <View style={styles.passwordInputWrap}>
+                  <TextInput
+                    style={[styles.input, styles.passwordInput]}
+                    placeholder="Enter your password again"
+                    placeholderTextColor={theme.mutedText}
+                    value={passwordConfirm}
+                    onChangeText={setPasswordConfirm}
+                    autoCapitalize="none"
+                    autoCorrect={false}
+                    secureTextEntry={!passwordConfirmVisible}
+                    textContentType="newPassword"
+                    autoComplete="new-password"
+                    maxLength={128}
+                    returnKeyType="go"
+                    onSubmitEditing={handleSubmit}
+                    accessibilityLabel="Confirm password"
+                  />
+                  <TouchableOpacity
+                    onPress={() =>
+                      setPasswordConfirmVisible((visible) => !visible)
+                    }
+                    style={styles.passwordVisibilityButton}
+                    accessibilityRole="button"
+                    accessibilityLabel={
+                      passwordConfirmVisible
+                        ? "Hide confirm password"
+                        : "Show confirm password"
+                    }
+                  >
+                    <Ionicons
+                      name={
+                        passwordConfirmVisible
+                          ? "eye-off-outline"
+                          : "eye-outline"
+                      }
+                      size={21}
+                      color={theme.secondaryText}
+                    />
+                  </TouchableOpacity>
+                </View>
               </>
             )}
 
             {errorToShow ? (
               <Text style={styles.error} accessibilityRole="alert">
                 {errorToShow}
+              </Text>
+            ) : localSuccess ? (
+              <Text style={styles.success} accessibilityRole="alert">
+                {localSuccess}
               </Text>
             ) : null}
 
@@ -464,6 +528,7 @@ export default function OnboardingScreen({
                 setPassword("");
                 setPasswordConfirm("");
                 setLocalError("");
+                setLocalSuccess("");
               }}
               disabled={saving}
               accessibilityRole="button"
@@ -624,6 +689,16 @@ function createStyles(theme: ThemeColors) {
       fontSize: 15,
       color: theme.bodyText,
     },
+    passwordInputWrap: { position: "relative", justifyContent: "center" },
+    passwordInput: { paddingRight: 54 },
+    passwordVisibilityButton: {
+      position: "absolute",
+      right: 7,
+      width: 42,
+      height: 42,
+      alignItems: "center",
+      justifyContent: "center",
+    },
     phoneRow: { flexDirection: "row", gap: 8 },
     countryButton: {
       flexDirection: "row",
@@ -644,6 +719,7 @@ function createStyles(theme: ThemeColors) {
       marginLeft: 4,
     },
     error: { color: theme.error, fontSize: 12, marginTop: 12 },
+    success: { color: theme.accent, fontSize: 12, marginTop: 12 },
     primaryButton: {
       minHeight: 50,
       borderRadius: 13,

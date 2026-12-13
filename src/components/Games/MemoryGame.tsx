@@ -11,12 +11,12 @@ import {
   ScrollView,
   StatusBar,
   StyleSheet,
-  Text,
   TouchableOpacity,
   View,
   useColorScheme,
   useWindowDimensions,
 } from "react-native";
+import { ScaledText as Text } from "../ScaledText";
 import {
   SafeAreaView,
   useSafeAreaInsets,
@@ -25,8 +25,12 @@ import { Ionicons } from "@expo/vector-icons";
 import AsyncStorage from "@react-native-async-storage/async-storage";
 
 import { useTheme } from "../../context/ThemeContext";
+import type { GameCompletionDraft } from "../../types/history";
 
-type Props = { onBack: () => void };
+type Props = {
+  onBack: () => void;
+  onGameComplete?: (result: GameCompletionDraft) => void;
+};
 
 type Difficulty = "easy" | "normal" | "hard";
 
@@ -162,7 +166,7 @@ function formatTime(totalMs: number): string {
   return `${m.toString().padStart(2, "0")}:${s.toString().padStart(2, "0")}`;
 }
 
-export default function MemoryGame({ onBack }: Props) {
+export default function MemoryGame({ onBack, onGameComplete }: Props) {
   const systemColorScheme = useColorScheme();
   const { appTheme } = useTheme();
   const isDark =
@@ -198,6 +202,7 @@ export default function MemoryGame({ onBack }: Props) {
   const compareTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(
     null,
   );
+  const completionRecordedRef = useRef(false);
 
   const totalPairs = DIFFICULTY_CONFIG[difficulty].pairs;
 
@@ -275,6 +280,7 @@ export default function MemoryGame({ onBack }: Props) {
       setSecondId(null);
       setBusy(false);
       setGameState("idle");
+      completionRecordedRef.current = false;
       setBoard(buildBoard(nextDifficulty));
       setMenuOpen(false);
     },
@@ -292,6 +298,20 @@ export default function MemoryGame({ onBack }: Props) {
     },
     [resetGame],
   );
+
+  useEffect(() => {
+    if (gameState !== "won" || completionRecordedRef.current) return;
+    completionRecordedRef.current = true;
+    onGameComplete?.({
+      gameKey: "memory",
+      result: "won",
+      details: {
+        difficulty,
+        moves,
+        durationSeconds: Math.floor(elapsedMs / 1000),
+      },
+    });
+  }, [difficulty, elapsedMs, gameState, moves, onGameComplete]);
 
   const startGame = useCallback(() => {
     // First tap of the game just needs to change state; the board is

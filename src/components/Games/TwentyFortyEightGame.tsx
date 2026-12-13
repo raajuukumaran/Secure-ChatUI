@@ -15,21 +15,23 @@ import {
   ScrollView,
   StatusBar,
   StyleSheet,
-  Text,
   TouchableOpacity,
   View,
   useColorScheme,
   useWindowDimensions,
 } from "react-native";
+import { ScaledText as Text } from "../ScaledText";
 import { SafeAreaView } from "react-native-safe-area-context";
 import { Ionicons } from "@expo/vector-icons";
 import AsyncStorage from "@react-native-async-storage/async-storage";
 
 import { useTheme } from "../../context/ThemeContext";
+import type { GameCompletionDraft } from "../../types/history";
 
 type Props = {
   onBack: () => void;
   onUpgrade?: (feature?: string) => void;
+  onGameComplete?: (result: GameCompletionDraft) => void;
 };
 
 type Direction = "up" | "down" | "left" | "right";
@@ -203,7 +205,10 @@ function bestTile(b: Board): number {
   return m;
 }
 
-export default function TwentyFortyEightGame({ onBack }: Props) {
+export default function TwentyFortyEightGame({
+  onBack,
+  onGameComplete,
+}: Props) {
   const systemColorScheme = useColorScheme();
   const { appTheme } = useTheme();
   const isDark =
@@ -227,6 +232,7 @@ export default function TwentyFortyEightGame({ onBack }: Props) {
   const [undoStack, setUndoStack] = useState<
     Array<{ board: Board; score: number; moves: number; bestTile: number }>
   >([]);
+  const completionRecordedRef = useRef(false);
 
   // Animated scale for the winning badge pulse.
   const pulse = useRef(new Animated.Value(1)).current;
@@ -278,6 +284,7 @@ export default function TwentyFortyEightGame({ onBack }: Props) {
   /* ---------------- New game ---------------- */
   const newGame = useCallback(() => {
     const fresh = spawnTile(spawnTile(emptyBoard()));
+    completionRecordedRef.current = false;
     setBoard(fresh);
     setScore(0);
     setMoves(0);
@@ -288,6 +295,17 @@ export default function TwentyFortyEightGame({ onBack }: Props) {
     setBestTileReached(bestTile(fresh));
     setMenuOpen(false);
   }, []);
+
+  useEffect(() => {
+    if (!gameOver || completionRecordedRef.current) return;
+    completionRecordedRef.current = true;
+    onGameComplete?.({
+      gameKey: "2048",
+      score,
+      result: won ? "won" : "over",
+      details: { moves, bestTile: bestTileReached },
+    });
+  }, [bestTileReached, gameOver, moves, onGameComplete, score, won]);
 
   /* ---------------- Move ---------------- */
   const doMove = useCallback(

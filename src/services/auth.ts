@@ -2,6 +2,14 @@ import { ENV } from "../config/environments";
 import type { User } from "../types/chat";
 
 export type AuthResult = { token: string; user: User };
+export type AdminManagedUser = {
+  id: string;
+  name: string;
+  avatar?: string;
+  online: boolean;
+  disabled: boolean;
+  isAdmin: boolean;
+};
 
 async function postAuth<T>(
   path: string,
@@ -19,16 +27,18 @@ async function postAuth<T>(
   return result;
 }
 
-export function signUp(
+export async function signUp(
   name: string,
   phone: string,
   password: string,
-): Promise<AuthResult> {
-  return postAuth<AuthResult>("signup", { name, phone, password });
-}
-
-export function signIn(phone: string, password: string): Promise<AuthResult> {
-  return postAuth<AuthResult>("login", { phone, password });
+  avatar?: string,
+): Promise<void> {
+  await postAuth<{ ok: boolean }>("signup", {
+    name,
+    phone,
+    password,
+    ...(avatar ? { avatar } : {}),
+  });
 }
 
 export async function getSignedInUser(token: string): Promise<User | null> {
@@ -44,6 +54,28 @@ export async function getSignedInUser(token: string): Promise<User | null> {
   return result.user;
 }
 
+export async function signIn(phone: string, password: string): Promise<AuthResult> {
+  const session = await postAuth<AuthResult>("login", { phone, password });
+
+  try {
+    const verifiedUser = await getSignedInUser(session.token);
+    if (verifiedUser) {
+      return {
+        token: session.token,
+        user: {
+          ...session.user,
+          ...verifiedUser,
+          phone: verifiedUser.phone ?? session.user.phone ?? phone,
+        },
+      };
+    }
+  } catch (error) {
+    console.warn("[auth] Could not refresh login user details:", error);
+  }
+
+  return session;
+}
+
 export async function signOut(token: string): Promise<void> {
   const response = await fetch(`${ENV.SOCKET_URL}/auth/logout`, {
     method: "POST",
@@ -53,6 +85,59 @@ export async function signOut(token: string): Promise<void> {
     const result = (await response.json()) as { error?: string };
     throw new Error(result.error ?? "Could not sign out.");
   }
+}
+
+async function adminRequest<T>(
+  token: string,
+  path: string,
+  body?: Record<string, unknown>,
+): Promise<T> {
+  const response = await fetch(`${ENV.SOCKET_URL}${path}`, {
+    method: body ? "POST" : "GET",
+    headers: {
+      Authorization: `Bearer ${token}`,
+      ...(body ? { "Content-Type": "application/json" } : {}),
+    },
+    ...(body ? { body: JSON.stringify(body) } : {}),
+  });
+  const result = (await response.json()) as T & { error?: string };
+  if (!response.ok) {
+    throw new Error(result.error ?? "Administrator request failed.");
+  }
+  return result;
+}
+
+export async function listAdminUsers(
+  token: string,
+): Promise<AdminManagedUser[]> {
+  const result = await adminRequest<{ users: AdminManagedUser[] }>(
+    token,
+    "/admin/users",
+  );
+  return result.users;
+}
+
+export async function logoutAdminUser(
+  token: string,
+  userId: string,
+): Promise<void> {
+  await adminRequest<{ ok: boolean }>(
+    token,
+    `/admin/users/${encodeURIComponent(userId)}/logout`,
+    {},
+  );
+}
+
+export async function setAdminUserDisabled(
+  token: string,
+  userId: string,
+  disabled: boolean,
+): Promise<void> {
+  await adminRequest<{ ok: boolean }>(
+    token,
+    `/admin/users/${encodeURIComponent(userId)}/disable`,
+    { disabled },
+  );
 }
 
 export async function deleteAccount(token: string): Promise<void> {

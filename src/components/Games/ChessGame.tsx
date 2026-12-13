@@ -11,8 +11,13 @@ import { Chess } from "chess.ts";
 import { Game as ChessEngine } from "js-chess-engine";
 
 import { useTheme } from "../../context/ThemeContext";
+import type { GameCompletionDraft } from "../../types/history";
 
-type Props = { onBack: () => void; onUpgrade?: (feature?: string) => void; };
+type Props = {
+  onBack: () => void;
+  onUpgrade?: (feature?: string) => void;
+  onGameComplete?: (result: GameCompletionDraft) => void;
+};
 type Difficulty = 1 | 2 | 3 | 4 | 5;
 type GamePhase = "toss" | "playing";
 
@@ -79,7 +84,11 @@ function CoinTossScreen({ onResult, theme, styles }: { onResult: (playerIsWhite:
   );
 }
 
-export default function ChessGame({ onBack, onUpgrade }: Props) {
+export default function ChessGame({
+  onBack,
+  onUpgrade,
+  onGameComplete,
+}: Props) {
   const systemColorScheme = useColorScheme();
   const { width: screenWidth, height: screenHeight } = useWindowDimensions();
   const { appTheme } = useTheme();
@@ -103,6 +112,7 @@ export default function ChessGame({ onBack, onUpgrade }: Props) {
   const [hint, setHint] = useState<string | null>(null);
   const [hintSquares, setHintSquares] = useState<{ from: string; to: string } | null>(null);
   const hintTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const completionRecordedRef = useRef(false);
 
   const clearHint = useCallback(() => {
     if (hintTimerRef.current) { clearTimeout(hintTimerRef.current); hintTimerRef.current = null; }
@@ -111,6 +121,7 @@ export default function ChessGame({ onBack, onUpgrade }: Props) {
 
   const startNewGame = useCallback(() => {
     // 重置 chess 实例：通过加载初始 FEN 来重置内部状态
+    completionRecordedRef.current = false;
     chess.load("rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1");
     setFen(chess.fen());
     setStatus("playing");
@@ -119,6 +130,25 @@ export default function ChessGame({ onBack, onUpgrade }: Props) {
     clearHint();
     setPhase("toss");
   }, [chess, clearHint]);
+
+  useEffect(() => {
+    if (
+      phase !== "playing" ||
+      status === "playing" ||
+      completionRecordedRef.current
+    ) {
+      return;
+    }
+    completionRecordedRef.current = true;
+    onGameComplete?.({
+      gameKey: "chess",
+      result: status,
+      details: {
+        playerColor: playerIsWhite ? "white" : "black",
+        moves: chess.history().length,
+      },
+    });
+  }, [chess, onGameComplete, phase, playerIsWhite, status]);
 
   useEffect(() => {
     if (phase !== "playing" || status !== "playing") return;

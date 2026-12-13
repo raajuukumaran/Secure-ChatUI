@@ -1,7 +1,12 @@
 import AsyncStorage from "@react-native-async-storage/async-storage";
 import { Platform } from "react-native";
-import type { Message, User } from "../types/chat";
-import type { SendPayload } from "../types/chat";
+import type { Message, SendPayload, User } from "../types/chat";
+import type {
+  AssistantCache,
+  AssistantMessage,
+  GameCompletion,
+  PendingActivity,
+} from "../types/history";
 
 const KEYS = {
   AUTH_TOKEN: "securechat:authToken",
@@ -19,7 +24,132 @@ const KEYS = {
   LAST_ONLINE_SNAPSHOT: "securechat:lastOnlineSnapshot",
   LAST_CLOSE_AT: "securechat:lastCloseAt",
   PENDING_OUTBOUND: "securechat:pendingOutbound",
+  PENDING_ACTIVITY: "securechat:pendingActivity",
 };
+const ASSISTANT_CACHE_PREFIX = "securechat:assistantCache:";
+const USER_DIRECTORY_PREFIX = "securechat:userDirectory:";
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+function isAssistantCache(value: unknown): value is AssistantCache {
+  if (!isRecord(value) || !Array.isArray(value.chats) || !isRecord(value.messagesByChat)) {
+    return false;
+  }
+  return (
+    value.chats.every(
+      (chat) =>
+        isRecord(chat) &&
+        typeof chat.id === "string" &&
+        typeof chat.title === "string" &&
+        typeof chat.createdAt === "string" &&
+        typeof chat.updatedAt === "string",
+    ) &&
+    Object.values(value.messagesByChat).every(
+      (messages) =>
+        Array.isArray(messages) && messages.every(isAssistantMessage),
+    )
+  );
+}
+
+function isAssistantMessage(value: unknown): value is AssistantMessage {
+  return (
+    isRecord(value) &&
+    typeof value.id === "string" &&
+    typeof value.chatId === "string" &&
+    (value.role === "user" || value.role === "assistant") &&
+    typeof value.text === "string" &&
+    typeof value.time === "string"
+  );
+}
+
+function isGameCompletion(value: unknown): value is GameCompletion {
+  const gameKeys = ["snake", "tictactoe", "2048", "memory", "chess"];
+  const results = ["won", "lost", "draw", "over", "completed"];
+  return (
+    isRecord(value) &&
+    typeof value.eventId === "string" &&
+    typeof value.gameKey === "string" &&
+    gameKeys.includes(value.gameKey) &&
+    typeof value.result === "string" &&
+    results.includes(value.result) &&
+    (value.score === undefined ||
+      (typeof value.score === "number" && Number.isSafeInteger(value.score))) &&
+    (value.details === undefined || isRecord(value.details))
+  );
+}
+
+export async function loadAssistantCache(userId: string): Promise<AssistantCache> {
+  const raw = await AsyncStorage.getItem(`${ASSISTANT_CACHE_PREFIX}${userId}`);
+  if (!raw) return { chats: [], messagesByChat: {} };
+  try {
+    const parsed: unknown = JSON.parse(raw);
+    if (!isAssistantCache(parsed)) return { chats: [], messagesByChat: {} };
+    const messagesByChat: AssistantCache["messagesByChat"] = {};
+    for (const [chatId, messages] of Object.entries(parsed.messagesByChat)) {
+      if (!Array.isArray(messages)) continue;
+      messagesByChat[chatId] = messages.filter(isAssistantMessage);
+    }
+    return { chats: parsed.chats, messagesByChat };
+  } catch {
+    return { chats: [], messagesByChat: {} };
+  }
+}
+
+export async function saveAssistantCache(
+  userId: string,
+  cache: AssistantCache,
+): Promise<void> {
+  await AsyncStorage.setItem(
+    `${ASSISTANT_CACHE_PREFIX}${userId}`,
+    JSON.stringify(cache),
+  );
+}
+
+let pendingActivityWrite: Promise<void> = Promise.resolve();
+
+export async function loadPendingActivity(): Promise<PendingActivity[]> {
+  const raw = await AsyncStorage.getItem(KEYS.PENDING_ACTIVITY);
+  if (!raw) return [];
+  try {
+    const parsed: unknown = JSON.parse(raw);
+    if (!Array.isArray(parsed)) return [];
+    return parsed.filter((item): item is PendingActivity => {
+      if (!isRecord(item) || typeof item.id !== "string") return false;
+      if (item.kind === "screen") return typeof item.screen === "string";
+      return item.kind === "game" && isGameCompletion(item.completion);
+    });
+  } catch {
+    return [];
+  }
+}
+
+export function queuePendingActivity(activity: PendingActivity): Promise<void> {
+  const operation = pendingActivityWrite.then(async () => {
+    const pending = await loadPendingActivity();
+    if (!pending.some((item) => item.id === activity.id)) {
+      pending.push(activity);
+      await AsyncStorage.setItem(KEYS.PENDING_ACTIVITY, JSON.stringify(pending));
+    }
+  });
+  pendingActivityWrite = operation.catch((error) => {
+    console.warn("Could not save pending app activity:", error);
+  });
+  return operation;
+}
+
+export function removePendingActivity(id: string): Promise<void> {
+  const operation = pendingActivityWrite.then(async () => {
+    const pending = await loadPendingActivity();
+    const next = pending.filter((item) => item.id !== id);
+    await AsyncStorage.setItem(KEYS.PENDING_ACTIVITY, JSON.stringify(next));
+  });
+  pendingActivityWrite = operation.catch((error) => {
+    console.warn("Could not remove pending app activity:", error);
+  });
+  return operation;
+}
 
 export type PendingOutbound = {
   id: string;
@@ -62,6 +192,36 @@ export async function loadCurrentUser(): Promise<User | null> {
   }
 }
 
+export async function loadCachedUsers(userId: string): Promise<User[]> {
+  const raw = await AsyncStorage.getItem(`${USER_DIRECTORY_PREFIX}${userId}`);
+  if (!raw) return [];
+  try {
+    const parsed: unknown = JSON.parse(raw);
+    if (!Array.isArray(parsed)) return [];
+    return parsed
+      .filter(
+        (value): value is { id: string; name: string } =>
+          isRecord(value) &&
+          typeof value.id === "string" &&
+          typeof value.name === "string",
+      )
+      .map(({ id, name }) => ({ id, name, online: false }));
+  } catch {
+    return [];
+  }
+}
+
+export async function saveCachedUsers(
+  userId: string,
+  users: User[],
+): Promise<void> {
+  const directory = users.map(({ id, name }) => ({ id, name }));
+  await AsyncStorage.setItem(
+    `${USER_DIRECTORY_PREFIX}${userId}`,
+    JSON.stringify(directory),
+  );
+}
+
 /* ---------------- stable user id ---------------- */
 export async function loadOrCreateMyUserId(): Promise<string> {
   const existing = await AsyncStorage.getItem(KEYS.MY_USER_ID);
@@ -85,6 +245,28 @@ export async function clearMyUserId() {
 /* ---------------- messages ---------------- */
 let writeChain: Promise<void> = Promise.resolve();
 
+function queueMessageWrite(write: () => Promise<void>): Promise<void> {
+  const operation = writeChain.then(write);
+  writeChain = operation.catch((error) => {
+    console.warn("Could not persist local chat history:", error);
+  });
+  return operation;
+}
+
+function findOptimisticIndex(all: Message[], message: Message): number {
+  return all.findIndex((item) => {
+    if (!item.id.startsWith("m-")) return false;
+    if (item.senderId !== message.senderId || item.recipientId !== message.recipientId) return false;
+    if ((item.kind ?? "text") !== (message.kind ?? "text")) return false;
+    if ((item.text ?? "") !== (message.text ?? "")) return false;
+    if (item.mediaUri && message.mediaUri && item.mediaUri !== message.mediaUri) return false;
+    const itemTime = new Date(item.time).getTime();
+    const messageTime = new Date(message.time).getTime();
+    return Number.isFinite(itemTime) && Number.isFinite(messageTime) &&
+      Math.abs(itemTime - messageTime) < 120_000;
+  });
+}
+
 export async function loadMessages(): Promise<Message[]> {
   const raw = await AsyncStorage.getItem(KEYS.MESSAGES);
   if (!raw) return [];
@@ -96,21 +278,11 @@ export async function loadMessages(): Promise<Message[]> {
 }
 
 export function appendMessage(message: Message): Promise<void> {
-  writeChain = writeChain.then(async () => {
+  return queueMessageWrite(async () => {
     const all = await loadMessages();
     if (all.some((m) => m.id === message.id)) return;
 
-    const optimisticIndex = all.findIndex((item) => {
-      if (!item.id.startsWith("m-")) return false;
-      if (item.senderId !== message.senderId || item.recipientId !== message.recipientId) return false;
-      if ((item.kind ?? "text") !== (message.kind ?? "text")) return false;
-      if ((item.text ?? "") !== (message.text ?? "")) return false;
-      if (item.mediaUri && message.mediaUri && item.mediaUri !== message.mediaUri) return false;
-      const itemTime = new Date(item.time).getTime();
-      const messageTime = new Date(message.time).getTime();
-      return Number.isFinite(itemTime) && Number.isFinite(messageTime) &&
-        Math.abs(itemTime - messageTime) < 120_000;
-    });
+    const optimisticIndex = findOptimisticIndex(all, message);
 
     if (optimisticIndex >= 0) {
       all[optimisticIndex] = message;
@@ -119,14 +291,54 @@ export function appendMessage(message: Message): Promise<void> {
     }
     await AsyncStorage.setItem(KEYS.MESSAGES, JSON.stringify(all));
   });
-  return writeChain;
 }
 
-export async function replaceMessages(list: Message[]) {
-  writeChain = writeChain.then(() =>
+export function mergeMessages(messages: Message[]): Promise<void> {
+  return queueMessageWrite(async () => {
+    const all = await loadMessages();
+    const ids = new Set(all.map((message) => message.id));
+    let changed = false;
+
+    for (const message of messages) {
+      if (ids.has(message.id)) {
+        const index = all.findIndex((item) => item.id === message.id);
+        if (index >= 0 && all[index].status !== message.status) {
+          all[index] = { ...all[index], status: message.status };
+          changed = true;
+        }
+        continue;
+      }
+      const optimisticIndex = findOptimisticIndex(all, message);
+      if (optimisticIndex >= 0) all[optimisticIndex] = message;
+      else all.push(message);
+      ids.add(message.id);
+      changed = true;
+    }
+
+    if (changed) {
+      all.sort((a, b) => new Date(a.time).getTime() - new Date(b.time).getTime());
+      await AsyncStorage.setItem(KEYS.MESSAGES, JSON.stringify(all));
+    }
+  });
+}
+
+export function updateStoredMessageStatus(
+  messageId: string,
+  status: NonNullable<Message["status"]>,
+): Promise<void> {
+  return queueMessageWrite(async () => {
+    const all = await loadMessages();
+    const index = all.findIndex((message) => message.id === messageId);
+    if (index < 0 || all[index].status === status) return;
+    all[index] = { ...all[index], status };
+    await AsyncStorage.setItem(KEYS.MESSAGES, JSON.stringify(all));
+  });
+}
+
+export function replaceMessages(list: Message[]): Promise<void> {
+  return queueMessageWrite(() =>
     AsyncStorage.setItem(KEYS.MESSAGES, JSON.stringify(list))
   );
-  return writeChain;
 }
 
 /* ---------------- unread + previews + times + names ---------------- */
@@ -378,6 +590,12 @@ export async function clearAll() {
   previewCache = {};
   timesCache = {};
   namesCache = {};
+  const assistantKeys = (await AsyncStorage.getAllKeys()).filter((key) =>
+    key.startsWith(ASSISTANT_CACHE_PREFIX),
+  );
+  const userDirectoryKeys = (await AsyncStorage.getAllKeys()).filter((key) =>
+    key.startsWith(USER_DIRECTORY_PREFIX),
+  );
   await AsyncStorage.multiRemove([
     KEYS.CURRENT_USER,
     KEYS.MY_USER_ID,
@@ -392,5 +610,8 @@ export async function clearAll() {
     KEYS.SEEN_USER_IDS,
     KEYS.LAST_ONLINE_SNAPSHOT,
     KEYS.LAST_CLOSE_AT,
+    KEYS.PENDING_ACTIVITY,
+    ...assistantKeys,
+    ...userDirectoryKeys,
   ]);
 }

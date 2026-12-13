@@ -11,12 +11,12 @@ import {
   ScrollView,
   StatusBar,
   StyleSheet,
-  Text,
   TouchableOpacity,
   View,
   useColorScheme,
   useWindowDimensions,
 } from "react-native";
+import { ScaledText as Text } from "../ScaledText";
 import {
   SafeAreaView,
   useSafeAreaInsets,
@@ -28,11 +28,13 @@ import type { Socket } from "socket.io-client";
 
 import { useTheme } from "../../context/ThemeContext";
 import type { User } from "../../types/chat";
+import type { GameCompletionDraft } from "../../types/history";
 
 type Props = {
   onBack: () => void;
   socket?: Socket;
   currentUser?: User;
+  onGameComplete?: (result: GameCompletionDraft) => void;
 };
 
 type Dir = "up" | "down" | "left" | "right";
@@ -147,7 +149,7 @@ function wrap(n: number) {
   return ((n % GRID) + GRID) % GRID;
 }
 
-export default function SnakeGame({ onBack }: Props) {
+export default function SnakeGame({ onBack, onGameComplete }: Props) {
   const systemColorScheme = useColorScheme();
   const { appTheme } = useTheme();
   const isDark =
@@ -290,8 +292,16 @@ export default function SnakeGame({ onBack }: Props) {
   const endGame = useCallback(() => {
     clearTick();
     setStatus("over");
-    void persistTopScore(scoreRef.current, speedRef.current);
-  }, [clearTick, persistTopScore]);
+    const finalScore = scoreRef.current;
+    const usedSpeed = speedRef.current;
+    void persistTopScore(finalScore, usedSpeed);
+    onGameComplete?.({
+      gameKey: "snake",
+      score: finalScore,
+      result: "over",
+      details: { speed: usedSpeed },
+    });
+  }, [clearTick, onGameComplete, persistTopScore]);
 
   const step = useCallback(() => {
     if (!runningRef.current) return;

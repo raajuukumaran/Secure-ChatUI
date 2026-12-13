@@ -4,12 +4,14 @@ import {
   Image,
   Platform,
   StyleSheet,
-  Text,
-  TextInput,
   TouchableOpacity,
   useColorScheme,
   View,
 } from "react-native";
+import {
+  ScaledText as Text,
+  ScaledTextInput as TextInput,
+} from "./ScaledText";
 import { Ionicons } from "@expo/vector-icons";
 import type { User } from "../types/chat";
 import { useTheme } from "../context/ThemeContext";
@@ -226,7 +228,7 @@ export default function UserList({
         />
         <TextInput
           style={styles.searchInput}
-          placeholder="Search conversations"
+          placeholder="Search users"
           placeholderTextColor={theme.placeholder}
           value={search}
           onChangeText={setSearch}
@@ -234,12 +236,12 @@ export default function UserList({
           autoCorrect={false}
           returnKeyType="search"
           clearButtonMode="while-editing"
-          accessibilityLabel="Search conversations"
+          accessibilityLabel="Search users"
         />
       </View>
 
       <View style={styles.sectionHeader}>
-        <Text style={styles.sectionTitle}>CHATS</Text>
+        <Text style={styles.sectionTitle}>USERS</Text>
         <Text style={styles.userCount}>{filteredUsers.length}</Text>
       </View>
 
@@ -262,12 +264,12 @@ export default function UserList({
               color={theme.accent}
             />
             <Text style={styles.emptyTitle}>
-              {search.trim() ? "No users found" : "No conversations yet"}
+              {search.trim() ? "No users found" : "No users available yet"}
             </Text>
             <Text style={styles.emptySubtitle}>
               {search.trim()
                 ? "Try another name."
-                : "When someone is available, start a conversation."}
+                : "Registered users will appear here when available."}
             </Text>
           </View>
         }

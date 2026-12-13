@@ -15,9 +15,9 @@ import {
   Pressable,
   SafeAreaView,
   StyleSheet,
-  Text,
   View,
 } from "react-native";
+import { ScaledText as Text } from "./ScaledText";
 import { Ionicons } from "@expo/vector-icons";
 import type { Socket } from "socket.io-client";
 

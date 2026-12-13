@@ -1,17 +1,17 @@
 import React, { useMemo } from "react";
 import {
-  Alert,
   ScrollView,
   StyleSheet,
-  Text,
   TouchableOpacity,
   View,
   useColorScheme,
 } from "react-native";
+import { ScaledText as Text } from "../components/ScaledText";
 import { SafeAreaView } from "react-native-safe-area-context";
 import { Ionicons } from "@expo/vector-icons";
 
 import { useTheme } from "../context/ThemeContext";
+import ConfirmationDialog from "../components/ConfirmationDialog";
 
 export type AppKey =
   | "snake"
@@ -32,6 +32,8 @@ export type AppKey =
 type Props = {
   onBack: () => void;
   onOpenApp: (key: AppKey) => void;
+  isAdmin: boolean;
+  onOpenAdmin: () => void;
   onSignOut: () => void;
   onDeleteAccount: () => void;
 };
@@ -106,9 +108,8 @@ const GROUPS: AppGroup[] = [
       {
         key: "assistant",
         icon: "chatbubble-ellipses-outline",
-        title: "AI Assistant",
-        subtitle: "Ask anything · on-device",
-        pro: true,
+        title: "Secure AI Mini",
+        subtitle: "Your private SecureChat assistant.",
         color: "#6366F1",
       },
       {
@@ -154,14 +155,14 @@ const GROUPS: AppGroup[] = [
         key: "wallpapers",
         icon: "image-outline",
         title: "Wallpapers",
-        subtitle: "Coming soon",
+        subtitle: "Choose a conversation background",
         color: "#22C55E",
       },
       {
         key: "font-size",
         icon: "text-outline",
         title: "Font Size",
-        subtitle: "Coming soon",
+        subtitle: "Make messages easier to read",
         color: "#A855F7",
       },
     ],
@@ -224,9 +225,14 @@ type ThemeColors = typeof themes.light;
 export default function MoreScreen({
   onBack,
   onOpenApp,
+  isAdmin,
+  onOpenAdmin,
   onSignOut,
   onDeleteAccount,
 }: Props) {
+  const [dialog, setDialog] = React.useState<"signOut" | "deleteAccount" | null>(
+    null,
+  );
   const systemColorScheme = useColorScheme();
   const { appTheme } = useTheme();
   const isDark =
@@ -313,15 +319,28 @@ export default function MoreScreen({
 
         <View style={styles.accountCard}>
           <Text style={styles.accountTitle}>Account</Text>
+          {isAdmin && (
+            <TouchableOpacity
+              style={styles.accountAction}
+              activeOpacity={0.75}
+              onPress={onOpenAdmin}
+            >
+              <View style={[styles.accountIcon, { backgroundColor: theme.accent + "20" }]}>
+                <Ionicons name="people-outline" size={20} color={theme.accent} />
+              </View>
+              <View style={styles.accountActionText}>
+                <Text style={styles.accountActionTitle}>Account management</Text>
+                <Text style={styles.accountActionSubtitle}>
+                  Review online users and manage access
+                </Text>
+              </View>
+              <Ionicons name="chevron-forward" size={18} color={theme.secondaryText} />
+            </TouchableOpacity>
+          )}
           <TouchableOpacity
             style={styles.accountAction}
             activeOpacity={0.75}
-            onPress={() =>
-              Alert.alert("Sign out?", "You can sign in again with your phone number.", [
-                { text: "Cancel", style: "cancel" },
-                { text: "Sign out", style: "default", onPress: onSignOut },
-              ])
-            }
+            onPress={() => setDialog("signOut")}
           >
             <View style={[styles.accountIcon, { backgroundColor: theme.accent + "20" }]}>
               <Ionicons name="log-out-outline" size={20} color={theme.accent} />
@@ -336,16 +355,7 @@ export default function MoreScreen({
           <TouchableOpacity
             style={styles.accountAction}
             activeOpacity={0.75}
-            onPress={() =>
-              Alert.alert(
-                "Delete account?",
-                "This permanently removes your account and cannot be undone.",
-                [
-                  { text: "Cancel", style: "cancel" },
-                  { text: "Delete account", style: "destructive", onPress: onDeleteAccount },
-                ],
-              )
-            }
+            onPress={() => setDialog("deleteAccount")}
           >
             <View style={[styles.accountIcon, { backgroundColor: theme.danger + "20" }]}>
               <Ionicons name="trash-outline" size={20} color={theme.danger} />
@@ -362,6 +372,30 @@ export default function MoreScreen({
           More apps are added every week. Tap any Pro tile to upgrade.
         </Text>
       </ScrollView>
+      <ConfirmationDialog
+        visible={dialog !== null}
+        title={dialog === "deleteAccount" ? "Delete account?" : "Sign out?"}
+        message={
+          dialog === "deleteAccount"
+            ? "This permanently removes your account and cannot be undone."
+            : "You can sign in again with your phone number."
+        }
+        confirmLabel={dialog === "deleteAccount" ? "Delete account" : "Sign out"}
+        destructive={dialog === "deleteAccount"}
+        backgroundColor={theme.background}
+        surfaceColor={theme.surface}
+        textColor={theme.text}
+        secondaryTextColor={theme.secondaryText}
+        borderColor={theme.border}
+        accentColor={theme.accent}
+        dangerColor={theme.danger}
+        onCancel={() => setDialog(null)}
+        onConfirm={() => {
+          const action = dialog === "deleteAccount" ? onDeleteAccount : onSignOut;
+          setDialog(null);
+          action();
+        }}
+      />
     </SafeAreaView>
   );
 }

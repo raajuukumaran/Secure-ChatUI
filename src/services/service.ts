@@ -8,6 +8,12 @@ import type {
   StoredMessage,
   User,
 } from "../types/chat";
+import type {
+  AssistantChat,
+  AssistantMessage,
+  GameCompletion,
+} from "../types/history";
+import type { UserPreferences } from "../types/preferences";
 
 export function createChatSocket(token?: string): Socket {
   return io(ENV.SOCKET_URL, {
@@ -86,6 +92,111 @@ export function getHistory(
     }
     socket.emit("history:get", { withUserId }, (res: any) => resolve(res));
   });
+}
+
+type ServerResult<T extends object> =
+  | ({ ok: true } & T)
+  | { ok: false; error: string };
+
+function emitRequest<T extends object>(
+  socket: Socket,
+  event: string,
+  payload: object,
+): Promise<ServerResult<T>> {
+  return new Promise((resolve) => {
+    if (!socket.connected) {
+      resolve({ ok: false, error: "Not connected." });
+      return;
+    }
+    let settled = false;
+    const finish = (result: ServerResult<T>) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timeout);
+      resolve(result);
+    };
+    const timeout = setTimeout(
+      () =>
+        finish({
+          ok: false,
+          error: "The server is taking too long to respond. Please try again.",
+        }),
+      15_000,
+    );
+    socket.emit(event, payload, (result: ServerResult<T>) => finish(result));
+  });
+}
+
+export function getAssistantChats(
+  socket: Socket,
+): Promise<ServerResult<{ chats?: AssistantChat[] }>> {
+  return emitRequest(socket, "assistant:chats:list", {});
+}
+
+export function createAssistantChat(
+  socket: Socket,
+): Promise<ServerResult<{ chat?: AssistantChat }>> {
+  return emitRequest(socket, "assistant:chat:create", {});
+}
+
+export function deleteAssistantChat(
+  socket: Socket,
+  chatId: string,
+): Promise<ActionResult> {
+  return emitRequest(socket, "assistant:chat:delete", { chatId });
+}
+
+export function getAssistantMessages(
+  socket: Socket,
+  chatId: string,
+): Promise<ServerResult<{ messages?: AssistantMessage[] }>> {
+  return emitRequest(socket, "assistant:messages:get", { chatId });
+}
+
+export function sendAssistantQuestion(
+  socket: Socket,
+  chatId: string | undefined,
+  text: string,
+): Promise<
+  ServerResult<{
+    userMessage?: AssistantMessage;
+    assistantMessage?: AssistantMessage;
+    chat?: AssistantChat;
+  }>
+> {
+  return emitRequest(
+    socket,
+    "assistant:message:send",
+    chatId ? { chatId, text } : { text },
+  );
+}
+
+export function recordScreenActivity(
+  socket: Socket,
+  screen: string,
+  eventId: string,
+): Promise<ActionResult> {
+  return emitRequest(socket, "activity:screen", { screen, eventId });
+}
+
+export function recordGameCompletion(
+  socket: Socket,
+  completion: GameCompletion,
+): Promise<ActionResult> {
+  return emitRequest(socket, "game:record", completion);
+}
+
+export function getUserPreferences(
+  socket: Socket,
+): Promise<ServerResult<{ preferences?: UserPreferences | null }>> {
+  return emitRequest(socket, "preferences:get", {});
+}
+
+export function saveUserPreferences(
+  socket: Socket,
+  preferences: UserPreferences,
+): Promise<ActionResult> {
+  return emitRequest(socket, "preferences:update", { preferences });
 }
 
 export function requestLastSeen(socket: Socket, userId: string) {

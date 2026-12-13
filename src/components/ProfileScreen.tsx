@@ -5,21 +5,28 @@ import {
   ScrollView,
   StyleSheet,
   Switch,
-  Text,
-  TextInput,
   TouchableOpacity,
   View,
   useColorScheme,
 } from "react-native";
+import {
+  ScaledText as Text,
+  ScaledTextInput as TextInput,
+} from "./ScaledText";
 import { SafeAreaView } from "react-native-safe-area-context";
 import { Ionicons } from "@expo/vector-icons";
 import * as ImagePicker from "expo-image-picker";
 import * as LocalAuthentication from "expo-local-authentication";
-import * as FileSystem from "expo-file-system/legacy";
 import AsyncStorage from "@react-native-async-storage/async-storage";
 import type { Socket } from "socket.io-client";
 import { useTheme } from "../context/ThemeContext";
 import { updateAvatarOnServer } from "../services/service";
+import {
+  createImageDataUri,
+  MAX_MEDIA_DATA_URI_LENGTH,
+  readUriAsBase64,
+} from "../services/media";
+import ConfirmationDialog from "./ConfirmationDialog";
 
 type Props = {
   socket: Socket;
@@ -31,6 +38,7 @@ type Props = {
   };
   onBack: () => void;
   onLeave: () => void;
+  onDeleteAccount: () => void;
   onOpenMore?: () => void;
 };
 
@@ -80,6 +88,7 @@ export default function ProfileScreen({
   currentUser,
   onBack,
   onLeave,
+  onDeleteAccount,
   onOpenMore,
 }: Props) {
   const systemColorScheme = useColorScheme();
@@ -98,6 +107,10 @@ export default function ProfileScreen({
 
   const [editingPhone, setEditingPhone] = useState(false);
   const [phoneDraft, setPhoneDraft] = useState(currentUser.phone ?? "");
+  const [avatarError, setAvatarError] = useState("");
+  const [accountDialog, setAccountDialog] = useState<
+    "signOut" | "deleteAccount" | null
+  >(null);
 
   const activeTheme =
     appTheme === "system"
@@ -149,45 +162,36 @@ export default function ProfileScreen({
     }
   };
 
-  const handleLeavePress = () => {
-    Alert.alert("Delete SecureChat?", "Are you sure?", [
-      { text: "Cancel", style: "cancel" },
-      {
-        text: "Delete",
-        style: "destructive",
-        onPress: () => {
-          onLeave();
-          onBack();
-        },
-      },
-    ]);
-  };
-
   const pickImage = async () => {
     const result = await ImagePicker.launchImageLibraryAsync({
       mediaTypes: ImagePicker.MediaTypeOptions.Images,
       allowsEditing: true,
       aspect: [1, 1],
       quality: 0.1,
+      base64: true,
     });
 
     if (!result.canceled && result.assets.length > 0) {
-      const uri = result.assets[0].uri;
-      setProfilePic(uri);
-      setAvatarFailed(false);
-
       try {
-        const base64 = await FileSystem.readAsStringAsync(uri, {
-          encoding: FileSystem.EncodingType.Base64,
-        });
-        const base64Image = `data:image/jpeg;base64,${base64}`;
+        const asset = result.assets[0];
+        const base64 = asset.base64 ?? (await readUriAsBase64(asset.uri));
+        const base64Image = createImageDataUri(base64);
+        if (base64Image.length > MAX_MEDIA_DATA_URI_LENGTH) {
+          setAvatarError("Image is too large. Pick a smaller one.");
+          return;
+        }
 
+        setAvatarError("");
+        setProfilePic(base64Image);
+        setAvatarFailed(false);
         if (socket.connected) {
           updateAvatarOnServer(socket, currentUser.id, base64Image);
         }
-        setProfilePic(base64Image);
       } catch (error) {
         console.warn("Failed to convert image to base64", error);
+        setAvatarError(
+          error instanceof Error ? error.message : "Could not read the image.",
+        );
       }
     }
   };
@@ -290,6 +294,9 @@ export default function ProfileScreen({
 
           <Text style={styles.userName}>{currentUser.name}</Text>
           <Text style={styles.userId}>ID: {currentUser.id}</Text>
+          {!!avatarError && (
+            <Text style={styles.avatarError}>{avatarError}</Text>
+          )}
 
           {/* <-- NEW: backup remove-photo link, hidden when no photo */}
           {hasValidAvatar && (
@@ -514,14 +521,51 @@ export default function ProfileScreen({
         <View style={styles.leaveContainer}>
           <TouchableOpacity
             style={styles.leaveButton}
-            onPress={handleLeavePress}
+            onPress={() => setAccountDialog("signOut")}
             activeOpacity={0.7}
           >
             <Ionicons name="log-out-outline" size={20} color={theme.error} />
-            <Text style={styles.leaveText}>Delete SecureChat</Text>
+            <Text style={styles.leaveText}>Sign out</Text>
+          </TouchableOpacity>
+          <TouchableOpacity
+            style={styles.deleteAccountButton}
+            onPress={() => setAccountDialog("deleteAccount")}
+            activeOpacity={0.7}
+          >
+            <Ionicons name="trash-outline" size={20} color={theme.error} />
+            <Text style={styles.leaveText}>Delete account</Text>
           </TouchableOpacity>
         </View>
       </ScrollView>
+      <ConfirmationDialog
+        visible={accountDialog !== null}
+        title={
+          accountDialog === "deleteAccount" ? "Delete account?" : "Sign out?"
+        }
+        message={
+          accountDialog === "deleteAccount"
+            ? "This permanently removes your account and cannot be undone."
+            : "You can sign in again with your phone number."
+        }
+        confirmLabel={
+          accountDialog === "deleteAccount" ? "Delete account" : "Sign out"
+        }
+        destructive={accountDialog === "deleteAccount"}
+        backgroundColor={theme.background}
+        surfaceColor={theme.surface}
+        textColor={theme.text}
+        secondaryTextColor={theme.secondaryText}
+        borderColor={theme.border}
+        accentColor={theme.accent}
+        dangerColor={theme.error}
+        onCancel={() => setAccountDialog(null)}
+        onConfirm={() => {
+          const action =
+            accountDialog === "deleteAccount" ? onDeleteAccount : onLeave;
+          setAccountDialog(null);
+          action();
+        }}
+      />
     </SafeAreaView>
   );
 }
@@ -582,6 +626,12 @@ function createStyles(theme: typeof themes.light) {
     },
     userName: { fontSize: 22, fontWeight: "700", color: theme.text },
     userId: { fontSize: 12, color: theme.secondaryText, marginTop: 4 },
+    avatarError: {
+      color: theme.error,
+      fontSize: 12,
+      marginTop: 6,
+      textAlign: "center",
+    },
 
     // <-- NEW: backup "Remove photo" text link
     removePhotoLink: {
@@ -733,6 +783,17 @@ function createStyles(theme: typeof themes.light) {
       paddingVertical: 16,
       borderRadius: 16,
       gap: 8,
+    },
+    deleteAccountButton: {
+      flexDirection: "row",
+      alignItems: "center",
+      justifyContent: "center",
+      backgroundColor: theme.surface,
+      paddingVertical: 16,
+      borderRadius: 16,
+      gap: 8,
+      borderWidth: StyleSheet.hairlineWidth,
+      borderColor: theme.error,
     },
     leaveText: { color: theme.error, fontSize: 16, fontWeight: "700" },
   });

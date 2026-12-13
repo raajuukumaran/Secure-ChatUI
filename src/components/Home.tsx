@@ -5,11 +5,11 @@ import {
   Image,
   StatusBar,
   StyleSheet,
-  Text,
   TouchableOpacity,
   useColorScheme,
   View,
 } from "react-native";
+import { ScaledText as Text } from "./ScaledText";
 
 import { SafeAreaView } from "react-native-safe-area-context";
 import { Ionicons } from "@expo/vector-icons";
@@ -106,7 +106,7 @@ export default function Home({
   onCallUser,               // <-- NEW
   lastSeenMap = {},         // <-- NEW
 }: Props) {
-  const [tab, setTab] = useState<Tab>("online");
+  const [tab, setTab] = useState<Tab>("all");
   const [avatarFailed, setAvatarFailed] = useState(false);
 
   const systemColorScheme = useColorScheme();
@@ -149,7 +149,11 @@ export default function Home({
   }
 
   const visibleUsers =
-    tab === "online" ? users.filter((u) => u.online) : users;
+    tab === "online"
+      ? connected
+        ? users.filter((user) => user.online)
+        : []
+      : users;
 
   return (
     <SafeAreaView style={styles.safe} edges={["top", "bottom"]}>
@@ -209,7 +213,7 @@ export default function Home({
                 tab === "online" && styles.tabLabelActive,
               ]}
             >
-              Online ({onlineCount})
+              Online ({connected ? onlineCount : 0})
             </Text>
           </TouchableOpacity>
           <TouchableOpacity
@@ -218,7 +222,10 @@ export default function Home({
             activeOpacity={0.7}
           >
             <Text
-              style={[styles.tabLabel, tab === "all" && styles.tabLabelActive]}
+              style={[
+                styles.tabLabel,
+                tab === "all" && styles.tabLabelActive,
+              ]}
             >
               All Users ({users.length})
             </Text>
@@ -241,9 +248,11 @@ export default function Home({
         <View style={styles.footerContainer}>
           <View style={styles.footerDivider} />
           <Text style={styles.footer}>
-            {tab === "online"
-              ? "Only currently connected users appear here."
-              : "All users you have ever talked to, online or offline."}
+            {!connected
+              ? "Showing users cached on this device. Online status is unavailable offline."
+              : tab === "online"
+                ? "Only currently connected users appear here."
+                : "All registered users are listed, whether online or offline."}
           </Text>
         </View>
       </View>

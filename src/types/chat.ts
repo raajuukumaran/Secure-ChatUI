@@ -6,6 +6,7 @@ export type User = {
   phone?: string | null;        // <-- NEW
   online?: boolean;
   avatar?: string | null;
+  isAdmin?: boolean;
 };
 
 export type Message = {
