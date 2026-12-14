@@ -43,6 +43,36 @@ export type AppCatalogGroup = {
   tiles: AppCatalogTile[];
 };
 
+export type CallHistoryEntry = {
+  id: string;
+  peerId: string;
+  peerName: string;
+  direction: "incoming" | "outgoing";
+  mode: "audio" | "video";
+  status: "missed" | "completed" | "cancelled" | "rejected";
+  durationSeconds: number;
+  occurredAt: string;
+};
+
+export type UserStatus = {
+  id: string;
+  userId: string;
+  kind: "text" | "image" | "video";
+  text: string;
+  mediaUri?: string;
+  createdAt: string;
+  expiresAt: string;
+  viewerCount: number;
+  viewed: boolean;
+};
+
+export type StatusViewer = {
+  userId: string;
+  name: string;
+  avatar?: string;
+  viewedAt: string;
+};
+
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
@@ -141,10 +171,26 @@ export function sendPrivateMessage(
       resolve({ ok: false, error: "You are disconnected from the server." });
       return;
     }
+    let settled = false;
+    let timeout: ReturnType<typeof setTimeout>;
+    const finish = (result: ActionResult) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timeout);
+      resolve(result);
+    };
+    timeout = setTimeout(
+      () =>
+        finish({
+          ok: false,
+          error: "The server did not confirm the message. Check your connection and try again.",
+        }),
+      payload.kind === "text" ? 15_000 : 45_000,
+    );
     socket.emit(
       "private-message",
       { to, ...(clientId ? { id: clientId } : {}), ...payload },
-      (result: ActionResult) => resolve(result),
+      (result: ActionResult) => finish(result),
     );
   });
 }
@@ -260,6 +306,64 @@ export function recordGameCompletion(
   completion: GameCompletion,
 ): Promise<ActionResult> {
   return emitRequest(socket, "game:record", completion);
+}
+
+export function getCallHistory(
+  socket: Socket,
+): Promise<ServerResult<{ calls: CallHistoryEntry[] }>> {
+  return emitRequest(socket, "calls:history", {});
+}
+
+export function getUserStatuses(
+  socket: Socket,
+): Promise<ServerResult<{ statuses: UserStatus[] }>> {
+  return emitRequest(socket, "statuses:list", {});
+}
+
+export function getStatusMedia(
+  socket: Socket,
+  statusId: string,
+): Promise<
+  | { ok: true; kind: "image" | "video"; mediaUri: string }
+  | { ok: false; error: string }
+> {
+  return emitRequest(socket, "status:media", { statusId });
+}
+
+export function createUserStatus(
+  socket: Socket,
+  payload: { kind: UserStatus["kind"]; text: string; mediaUri?: string },
+): Promise<ActionResult> {
+  return emitRequest(socket, "status:create", payload);
+}
+
+export function recordStatusView(
+  socket: Socket,
+  statusId: string,
+): Promise<ActionResult> {
+  return emitRequest(socket, "status:view", { statusId });
+}
+
+export function getStatusViewers(
+  socket: Socket,
+  statusId: string,
+): Promise<ServerResult<{ viewers: StatusViewer[] }>> {
+  return emitRequest(socket, "status:viewers", { statusId });
+}
+
+export function deleteUserStatus(
+  socket: Socket,
+  statusId: string,
+): Promise<ActionResult> {
+  return emitRequest(socket, "status:delete", { statusId });
+}
+
+export function subscribeToStatusChanges(
+  socket: Socket,
+  handler: () => void,
+): () => void {
+  socket.on("statuses:updated", handler);
+  return () => socket.off("statuses:updated", handler);
 }
 
 export function getUserPreferences(

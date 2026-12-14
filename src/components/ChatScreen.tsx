@@ -170,6 +170,15 @@ function formatDurationSeconds(total: number): string {
   return `${m}:${r.toString().padStart(2, "0")}`;
 }
 
+function getAudioFileExtension(uri?: string): string {
+  const mimeType = uri?.match(/^data:([^;,]+)/i)?.[1]?.toLowerCase();
+  if (mimeType === "audio/webm") return "webm";
+  if (mimeType === "audio/ogg" || mimeType === "audio/opus") return "ogg";
+  if (mimeType === "audio/wav" || mimeType === "audio/x-wav") return "wav";
+  if (mimeType === "audio/mpeg" || mimeType === "audio/mp3") return "mp3";
+  return "m4a";
+}
+
 // ───────────────────────── Voice bubble (expo-audio) ─────────────────────────
 function AudioBubble({
   uri,
@@ -180,32 +189,44 @@ function AudioBubble({
   duration?: number;
   theme: ThemeColors;
 }) {
-  const player = useAudioPlayer({ uri });
+  const player = useAudioPlayer(uri, { updateInterval: 250 });
   const status = useAudioPlayerStatus(player);
 
-  const total = status.duration ?? (duration ? duration * 1000 : 0);
-  const position = status.currentTime ? status.currentTime * 1000 : 0;
-  const progress = total > 0 ? Math.min(1, position / total) : 0;
+  const totalSeconds =
+    status.duration > 0 ? status.duration : Math.max(0, duration ?? 0);
+  const positionSeconds = Math.max(0, status.currentTime);
+  const progress =
+    totalSeconds > 0 ? Math.min(1, positionSeconds / totalSeconds) : 0;
 
   const toggle = useCallback(() => {
     if (status.playing) {
       player.pause();
     } else {
-      if (status.duration > 0 && status.currentTime >= status.duration) {
+      if (
+        status.didJustFinish ||
+        (status.duration > 0 && status.currentTime >= status.duration)
+      ) {
         player.seekTo(0);
       }
       player.play();
     }
-  }, [status.playing, status.duration, status.currentTime, player]);
+  }, [
+    status.playing,
+    status.didJustFinish,
+    status.duration,
+    status.currentTime,
+    player,
+  ]);
 
-  const shownSeconds = Math.floor(position / 1000);
-  const totalSeconds = Math.floor(total / 1000);
+  const shownSeconds = Math.floor(positionSeconds);
 
   return (
     <View style={{ width: 200, paddingVertical: 4 }}>
       <View style={{ flexDirection: "row", alignItems: "center", gap: 10 }}>
         <TouchableOpacity
           onPress={toggle}
+          accessibilityRole="button"
+          accessibilityLabel={status.playing ? "Pause voice message" : "Play voice message"}
           style={{
             width: 36,
             height: 36,
@@ -248,17 +269,22 @@ function AudioBubble({
           >
             <Text style={{ color: theme.mutedText, fontSize: 10 }}>
               {formatDurationSeconds(
-                status.playing || shownSeconds > 0
+                status.playing || positionSeconds > 0
                   ? shownSeconds
-                  : totalSeconds,
+                  : Math.floor(totalSeconds),
               )}
             </Text>
             <Text style={{ color: theme.mutedText, fontSize: 10 }}>
-              {formatDurationSeconds(totalSeconds)}
+              {formatDurationSeconds(Math.floor(totalSeconds))}
             </Text>
           </View>
         </View>
       </View>
+      {status.error ? (
+        <Text style={{ color: theme.error, fontSize: 10, marginTop: 4 }}>
+          Voice message could not be played.
+        </Text>
+      ) : null}
     </View>
   );
 }
@@ -296,6 +322,7 @@ export default function ChatScreen({
   );
   const [recordingSeconds, setRecordingSeconds] = useState(0);
   const [uploading, setUploading] = useState(false);
+  const [preparingRecording, setPreparingRecording] = useState(false);
   const [attachOpen, setAttachOpen] = useState(false);
 
   // CallManager imperative handle (used by autoCall)
@@ -365,6 +392,7 @@ export default function ChatScreen({
   const typingTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const isTypingSentRef = useRef(false);
   const recordingTimerRef = useRef<ReturnType<typeof setInterval> | null>(null);
+  const recordingActionRef = useRef(false);
 
   const emitTyping = useCallback(
     (typing: boolean) => {
@@ -429,9 +457,21 @@ export default function ChatScreen({
       if (recordingTimerRef.current) clearInterval(recordingTimerRef.current);
       try {
         if (recorder.isRecording) {
-          recorder.stop().catch(() => {});
+          void recorder
+            .stop()
+            .then(() =>
+              setAudioModeAsync({
+                allowsRecording: false,
+                playsInSilentMode: true,
+              }),
+            )
+            .catch((recordingError: unknown) =>
+              console.warn("Could not stop the voice recording on close:", recordingError),
+            );
         }
-      } catch {}
+      } catch (recordingError) {
+        console.warn("Could not stop the voice recording on close:", recordingError);
+      }
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
@@ -655,10 +695,14 @@ export default function ChatScreen({
 
   // ── Voice recording (expo-audio) ──
   const startRecording = useCallback(async () => {
-    if (isRecording) return;
+    if (isRecording || uploading || recordingActionRef.current) return;
+    recordingActionRef.current = true;
+    setPreparingRecording(true);
+    setError("");
     try {
       const perm = await AudioModule.requestRecordingPermissionsAsync();
       if (!perm.granted) {
+        setError("Microphone permission is required to record a voice message.");
         Alert.alert(
           "Microphone permission needed",
           "Allow microphone access to send voice messages.",
@@ -674,28 +718,47 @@ export default function ChatScreen({
       await recorder.prepareToRecordAsync();
       recorder.record();
 
+      const startedAt = Date.now();
       setIsRecording(true);
-      setRecordingStartedAt(Date.now());
+      setRecordingStartedAt(startedAt);
       setRecordingSeconds(0);
       recordingTimerRef.current = setInterval(() => {
-        setRecordingSeconds((s) => s + 1);
+        setRecordingSeconds(Math.floor((Date.now() - startedAt) / 1000));
       }, 1000);
     } catch (err) {
       console.warn("Recording start failed:", err);
-      setError("Could not start recording.");
+      setError(
+        err instanceof Error
+          ? `Could not start recording: ${err.message}`
+          : "Could not start recording. Check microphone permissions.",
+      );
+      try {
+        await setAudioModeAsync({
+          allowsRecording: false,
+          playsInSilentMode: true,
+        });
+      } catch (modeError) {
+        console.warn("Could not restore audio playback mode:", modeError);
+      }
+    } finally {
+      recordingActionRef.current = false;
+      setPreparingRecording(false);
     }
-  }, [isRecording, recorder]);
+  }, [isRecording, recorder, uploading]);
 
   const stopRecordingAndSend = useCallback(async () => {
-    if (!isRecording) return;
+    if (!isRecording || recordingActionRef.current) return;
+    recordingActionRef.current = true;
     if (recordingTimerRef.current) {
       clearInterval(recordingTimerRef.current);
       recordingTimerRef.current = null;
     }
-    const duration = recorderState.durationMillis
-      ? Math.round(recorderState.durationMillis / 1000)
-      : recordingSeconds;
-
+    const elapsedMillis = Math.max(
+      recorderState.durationMillis,
+      recordingStartedAt
+        ? Date.now() - recordingStartedAt
+        : recordingSeconds * 1000,
+    );
     try {
       await recorder.stop();
       const uri = recorder.uri;
@@ -704,12 +767,20 @@ export default function ChatScreen({
       setRecordingStartedAt(null);
       setRecordingSeconds(0);
 
-      if (!uri) return;
-      if (duration < 1) return;
+      if (!uri) {
+        setError("The voice recording could not be finalized. Please try again.");
+        return;
+      }
+      const duration = Math.max(0, Math.round(elapsedMillis / 1000));
+      if (duration < 1) {
+        setError("Record for at least one second before sending.");
+        return;
+      }
 
       setUploading(true);
       const base64 = await readUriAsBase64(uri);
-      const mediaUri = `data:audio/m4a;base64,${base64}`;
+      const mimeType = Platform.OS === "web" ? "audio/webm" : "audio/mp4";
+      const mediaUri = `data:${mimeType};base64,${base64}`;
 
       if (mediaUri.length > MAX_MEDIA_DATA_URI_LENGTH) {
         setError("Voice message is too long. Try a shorter one.");
@@ -753,31 +824,70 @@ export default function ChatScreen({
       scrollToLatest(true);
     } catch (err) {
       console.warn("Recording stop/send failed:", err);
-      setError("Could not send voice message.");
+      setError(
+        err instanceof Error
+          ? `Could not send voice message: ${err.message}`
+          : "Could not send voice message. Please try again.",
+      );
     } finally {
+      if (recordingTimerRef.current) {
+        clearInterval(recordingTimerRef.current);
+        recordingTimerRef.current = null;
+      }
+      setIsRecording(false);
+      setRecordingStartedAt(null);
+      setRecordingSeconds(0);
       setUploading(false);
+      try {
+        await setAudioModeAsync({
+          allowsRecording: false,
+          playsInSilentMode: true,
+        });
+      } catch (modeError) {
+        console.warn("Could not restore audio playback mode:", modeError);
+      }
+      recordingActionRef.current = false;
     }
   }, [
     isRecording,
     recorder,
     recorderState.durationMillis,
+    recordingStartedAt,
     recordingSeconds,
     socket,
+    currentUser.id,
+    currentUser.name,
     selectedUser.id,
+    onLocalMessage,
     scrollToLatest,
   ]);
 
   const cancelRecording = useCallback(async () => {
+    if (recordingActionRef.current) return;
+    recordingActionRef.current = true;
     if (recordingTimerRef.current) {
       clearInterval(recordingTimerRef.current);
       recordingTimerRef.current = null;
     }
     try {
       if (recorder.isRecording) await recorder.stop();
-    } catch {}
-    setIsRecording(false);
-    setRecordingStartedAt(null);
-    setRecordingSeconds(0);
+    } catch (cancelError) {
+      console.warn("Could not cancel voice recording:", cancelError);
+      setError("Could not cancel the voice recording cleanly.");
+    } finally {
+      setIsRecording(false);
+      setRecordingStartedAt(null);
+      setRecordingSeconds(0);
+      try {
+        await setAudioModeAsync({
+          allowsRecording: false,
+          playsInSilentMode: true,
+        });
+      } catch (modeError) {
+        console.warn("Could not restore audio playback mode:", modeError);
+      }
+      recordingActionRef.current = false;
+    }
   }, [recorder]);
 
   // ── Download media ──
@@ -785,7 +895,11 @@ export default function ChatScreen({
     if (!msg.mediaUri) return;
     try {
       const ext =
-        msg.kind === "image" ? "jpg" : msg.kind === "video" ? "mp4" : "m4a";
+        msg.kind === "image"
+          ? "jpg"
+          : msg.kind === "video"
+            ? "mp4"
+            : getAudioFileExtension(msg.mediaUri);
       const filename = `securechat-${msg.id.replace(/[^a-zA-Z0-9_-]/g, "")}.${ext}`;
 
       if (Platform.OS === "web") {
@@ -1174,14 +1288,18 @@ export default function ChatScreen({
               <TouchableOpacity
                 onPress={() => void startRecording()}
                 style={styles.iconButton}
-                disabled={uploading}
+                disabled={uploading || preparingRecording}
                 accessibilityLabel="Record voice message"
               >
-                <Ionicons
-                  name="mic-outline"
-                  size={22}
-                  color={theme.secondaryText}
-                />
+                {preparingRecording ? (
+                  <ActivityIndicator size="small" color={theme.accent} />
+                ) : (
+                  <Ionicons
+                    name="mic-outline"
+                    size={22}
+                    color={theme.secondaryText}
+                  />
+                )}
               </TouchableOpacity>
             )}
           </View>

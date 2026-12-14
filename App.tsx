@@ -1897,6 +1897,7 @@ function AppContent() {
       ) : myUser ? (
         <Home
           currentUser={myUser}
+          socket={socket}
           users={allContacts}
           onlineCount={onlineCount}
           connected={connected}

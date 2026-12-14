@@ -1,7 +1,6 @@
 import React, { useEffect, useMemo, useState } from "react";
 import {
   ActivityIndicator,
-  Alert,
   Image,
   StatusBar,
   StyleSheet,
@@ -13,15 +12,19 @@ import { ScaledText as Text } from "./ScaledText";
 
 import { SafeAreaView } from "react-native-safe-area-context";
 import { Ionicons } from "@expo/vector-icons";
+import type { Socket } from "socket.io-client";
 
 import type { User } from "../types/chat";
 import UserList from "./UserList";
 import { useTheme } from "../context/ThemeContext";
+import CallHistoryTab from "./CallHistoryTab";
+import StatusTab from "./StatusTab";
 
 type CallMode = "audio" | "video";
 
 type Props = {
   currentUser: User | null;
+  socket: Socket | null;
   users: User[];
   onlineCount: number;
   connected: boolean;
@@ -94,6 +97,7 @@ function isValidAvatarUri(uri: string | null | undefined): uri is string {
 
 export default function Home({
   currentUser,
+  socket,
   users,
   onlineCount,
   connected,
@@ -111,6 +115,7 @@ export default function Home({
   lastSeenMap = {},         // <-- NEW
 }: Props) {
   const [tab, setTab] = useState<Tab>("all");
+  const [mainTab, setMainTab] = useState<"chats" | "calls" | "status">("chats");
   const [avatarFailed, setAvatarFailed] = useState(false);
 
   const systemColorScheme = useColorScheme();
@@ -215,70 +220,127 @@ export default function Home({
           </View>
         </View>
 
-        <View style={styles.tabBar}>
-          <TouchableOpacity
-            style={[styles.tab, tab === "online" && styles.tabActive]}
-            onPress={() => setTab("online")}
-            activeOpacity={0.7}
-          >
-            <Text
-              style={[
-                styles.tabLabel,
-                tab === "online" && styles.tabLabelActive,
-              ]}
-            >
-              Online ({onlineCount})
-            </Text>
-          </TouchableOpacity>
-          <TouchableOpacity
-            style={[styles.tab, tab === "all" && styles.tabActive]}
-            onPress={() => setTab("all")}
-            activeOpacity={0.7}
-          >
-            <Text
-              style={[
-                styles.tabLabel,
-                tab === "all" && styles.tabLabelActive,
-              ]}
-            >
-              All Users ({users.length})
-            </Text>
-          </TouchableOpacity>
-        </View>
+        <View style={styles.mainContent}>
+          {mainTab === "chats" ? (
+            <>
+              <View style={styles.tabBar}>
+                <TouchableOpacity
+                  style={[styles.tab, tab === "online" && styles.tabActive]}
+                  onPress={() => setTab("online")}
+                  activeOpacity={0.7}
+                >
+                  <Text
+                    style={[
+                      styles.tabLabel,
+                      tab === "online" && styles.tabLabelActive,
+                    ]}
+                  >
+                    Online ({onlineCount})
+                  </Text>
+                </TouchableOpacity>
+                <TouchableOpacity
+                  style={[styles.tab, tab === "all" && styles.tabActive]}
+                  onPress={() => setTab("all")}
+                  activeOpacity={0.7}
+                >
+                  <Text
+                    style={[
+                      styles.tabLabel,
+                      tab === "all" && styles.tabLabelActive,
+                    ]}
+                  >
+                    All Users ({users.length})
+                  </Text>
+                </TouchableOpacity>
+              </View>
 
-        {!!error && (
-          <View style={styles.connectionNotice}>
-            <Ionicons
-              name={connected ? "alert-circle-outline" : "cloud-offline-outline"}
-              size={17}
-              color={theme.error}
+              {!!error && (
+                <View style={styles.connectionNotice}>
+                  <Ionicons
+                    name={connected ? "alert-circle-outline" : "cloud-offline-outline"}
+                    size={17}
+                    color={theme.error}
+                  />
+                  <Text style={styles.connectionNoticeText}>{error}</Text>
+                </View>
+              )}
+
+              <View style={styles.userListContainer}>
+                <UserList
+                  users={visibleUsers}
+                  currentUserId={currentUser.id}
+                  onSelectUser={onSelectUser}
+                  onCallUser={onCallUser}
+                  lastSeenMap={lastSeenMap}
+                  onRequestLastSeen={onRequestLastSeen}
+                  unreadCounts={unreadCounts}
+                  lastMessages={lastMessages}
+                />
+              </View>
+
+              <View style={styles.footerContainer}>
+                <View style={styles.footerDivider} />
+                <Text style={styles.footer}>
+                  {!connected
+                    ? "Showing users cached on this device. Online status is unavailable offline."
+                    : tab === "online"
+                      ? "Only currently connected users appear here."
+                      : "All registered users are listed, whether online or offline."}
+                </Text>
+              </View>
+            </>
+          ) : mainTab === "calls" ? (
+            <CallHistoryTab
+              socket={socket}
+              connected={connected}
+              users={users}
+              onCallUser={onCallUser}
             />
-            <Text style={styles.connectionNoticeText}>{error}</Text>
-          </View>
-        )}
-
-        <View style={styles.userListContainer}>
-          <UserList
-            users={visibleUsers}
-            currentUserId={currentUser.id}
-            onSelectUser={onSelectUser}
-            onCallUser={onCallUser}          /* <-- NEW */
-            lastSeenMap={lastSeenMap}        /* <-- NEW */
-            onRequestLastSeen={onRequestLastSeen}
-            unreadCounts={unreadCounts}
-            lastMessages={lastMessages}
-          />
+          ) : (
+            <StatusTab
+              socket={socket}
+              connected={connected}
+              currentUser={currentUser}
+              users={users}
+            />
+          )}
         </View>
 
-        <View style={styles.footerContainer}>
-          <View style={styles.footerDivider} />
-          <Text style={styles.footer}>
-            {!connected
-              ? "Showing users cached on this device. Online status is unavailable offline."
-              : tab === "online"
-                ? "Only currently connected users appear here."
-                : "All registered users are listed, whether online or offline."}
-          </Text>
+        <View style={styles.bottomTabBar}>
+          {(
+            [
+              ["chats", "Chats", "chatbubbles-outline"],
+              ["calls", "Calls", "call-outline"],
+              ["status", "Status", "radio-button-on-outline"],
+            ] as const
+          ).map(([key, label, icon]) => {
+            const selected = mainTab === key;
+            return (
+              <TouchableOpacity
+                key={key}
+                style={styles.bottomTab}
+                onPress={() => setMainTab(key)}
+                activeOpacity={0.75}
+                accessibilityRole="button"
+                accessibilityState={{ selected }}
+                accessibilityLabel={label}
+              >
+                <Ionicons
+                  name={icon}
+                  size={21}
+                  color={selected ? theme.accent : theme.secondaryText}
+                />
+                <Text
+                  style={[
+                    styles.bottomTabLabel,
+                    selected && styles.bottomTabLabelActive,
+                  ]}
+                >
+                  {label}
+                </Text>
+              </TouchableOpacity>
+            );
+          })}
         </View>
       </View>
     </SafeAreaView>
@@ -289,6 +351,7 @@ function createStyles(theme: ThemeColors) {
   return StyleSheet.create({
     safe: { flex: 1, backgroundColor: theme.background },
     screen: { flex: 1, minHeight: 0, backgroundColor: theme.background },
+    mainContent: { flex: 1, minHeight: 0, backgroundColor: theme.background },
     topBar: {
       minHeight: 76,
       paddingHorizontal: 18,
@@ -384,6 +447,28 @@ function createStyles(theme: ThemeColors) {
       paddingHorizontal: 12,
       paddingVertical: 8,
     },
+    bottomTabBar: {
+      minHeight: 58,
+      flexDirection: "row",
+      alignItems: "center",
+      justifyContent: "space-around",
+      borderTopWidth: StyleSheet.hairlineWidth,
+      borderTopColor: theme.border,
+      backgroundColor: theme.background,
+    },
+    bottomTab: {
+      minWidth: 76,
+      minHeight: 54,
+      alignItems: "center",
+      justifyContent: "center",
+      gap: 3,
+    },
+    bottomTabLabel: {
+      color: theme.secondaryText,
+      fontSize: 10,
+      fontWeight: "600",
+    },
+    bottomTabLabelActive: { color: theme.accent, fontWeight: "800" },
     fallbackWrap: {
       flex: 1,
       alignItems: "center",
