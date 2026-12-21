@@ -1,0 +1,29 @@
+{
+  "project_info": {
+    "project_number": "832250747094",
+    "project_id": "chat-219b7",
+    "storage_bucket": "chat-219b7.firebasestorage.app"
+  },
+  "client": [
+    {
+      "client_info": {
+        "mobilesdk_app_id": "1:832250747094:android:eaf7ab46bdb9bc70851177",
+        "android_client_info": {
+          "package_name": "com.securechat.app"
+        }
+      },
+      "oauth_client": [],
+      "api_key": [
+        {
+          "current_key": "AIzaSyA548ZZa1yuI4J9XRK95nSq_qF24fLxhHU"
+        }
+      ],
+      "services": {
+        "appinvite_service": {
+          "other_platform_oauth_client": []
+        }
+      }
+    }
+  ],
+  "configuration_version": "1"
+}
