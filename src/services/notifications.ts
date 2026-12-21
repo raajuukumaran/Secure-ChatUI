@@ -1,6 +1,5 @@
 import * as Notifications from "expo-notifications";
 import { AndroidImportance } from "expo-notifications";
-import * as Device from "expo-device";
 import Constants from "expo-constants";
 import { AppState, Platform } from "react-native";
 
@@ -10,15 +9,16 @@ const CALL_CHANNEL_ID = "calls_default_v2";
 if (Platform.OS !== "web") {
   Notifications.setNotificationHandler({
     handleNotification: async (notification) => {
-      const isForegroundMessage =
+      const isForegroundRemoteMessage =
         AppState.currentState === "active" &&
-        notification.request.content.data?.type === "message";
+        notification.request.content.data?.type === "message" &&
+        notification.request.content.data?.source !== "realtime";
       return {
-        shouldShowAlert: !isForegroundMessage,
-        shouldPlaySound: !isForegroundMessage,
-        shouldSetBadge: !isForegroundMessage,
-        shouldShowBanner: !isForegroundMessage,
-        shouldShowList: !isForegroundMessage,
+        shouldShowAlert: !isForegroundRemoteMessage,
+        shouldPlaySound: !isForegroundRemoteMessage,
+        shouldSetBadge: !isForegroundRemoteMessage,
+        shouldShowBanner: !isForegroundRemoteMessage,
+        shouldShowList: !isForegroundRemoteMessage,
       };
     },
   });
@@ -50,7 +50,7 @@ export async function showMessageNotification(
       title: senderName,
       body: message,
       sound: Platform.OS === "ios" ? "default" : undefined,
-      data: { type: "message", senderId },
+      data: { type: "message", senderId, source: "realtime" },
     },
     trigger: { channelId: MESSAGE_CHANNEL_ID },
   });
@@ -74,11 +74,6 @@ export async function showIncomingCallNotification(
 }
 
 export async function registerPushToken(): Promise<string | null> {
-  if (!Device.isDevice) {
-    console.warn("Push token registration requires a physical device.");
-    return null;
-  }
-
   await initializeNotifications();
   const permission = await Notifications.getPermissionsAsync();
   if (!permission.granted) {

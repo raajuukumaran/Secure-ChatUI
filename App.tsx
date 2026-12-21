@@ -206,7 +206,7 @@ const APP_META: Record<
   snake: { title: "Snake", icon: "game-controller-outline" },
   tictactoe: {
     title: "Tic-Tac-Toe",
-    subtitle: "Play vs AI, or two players on the same phone.",
+    subtitle: "Play with AI, friends online, or friends offline.",
     icon: "grid-outline",
   },
   "2048": {
@@ -221,7 +221,7 @@ const APP_META: Record<
   },
   chess: {
     title: "Chess",
-    subtitle: "Play vs AI, 2 friends locally, or online with a friend (Pro).",
+    subtitle: "Play with AI, friends online, or friends offline.",
     icon: "extension-puzzle-outline",
   },
   carrom: {
@@ -1263,11 +1263,13 @@ function AppContent() {
               return next;
             });
 
-            if (Platform.OS !== "web") {
+            if (Platform.OS !== "web" && AppState.currentState === "active") {
               void showMessageNotification(
                 message.senderName ?? "New message",
                 message.text,
                 message.senderId,
+              ).catch((error) =>
+                console.warn("[push] Local message notification failed:", error),
               );
             }
           }
@@ -1406,6 +1408,15 @@ function AppContent() {
           const now = new Date().toISOString();
           sendLastSeen(s, user.id, now);
           void saveLastSeenAt(now);
+          if (Platform.OS !== "web") {
+            void loadPushToken()
+              .then((token) => {
+                if (!token) return registerDevicePushToken(s, user.id);
+              })
+              .catch((error) =>
+                console.warn("[push] Could not retry device registration:", error),
+              );
+          }
         }
       }
     });
@@ -1842,6 +1853,9 @@ function AppContent() {
         ) : activeApp === "tictactoe" ? (
           <TicTacToeGame
             onBack={() => setActiveApp(null)}
+            socket={socket}
+            currentUser={myUser ?? undefined}
+            users={users}
             onGameComplete={trackGameCompletion}
             onUpgrade={(feature) =>
               Alert.alert(
@@ -1863,6 +1877,9 @@ function AppContent() {
         ) : activeApp === "chess" ? (
           <ChessGame
             onBack={() => setActiveApp(null)}
+            socket={socket}
+            currentUser={myUser ?? undefined}
+            users={users}
             onGameComplete={trackGameCompletion}
             onUpgrade={(feature) =>
               Alert.alert(
@@ -1940,6 +1957,7 @@ function AppContent() {
       ) : showMore ? (
         <MoreScreen
           onBack={() => setShowMore(false)}
+          socket={socket}
           onOpenApp={(key) => setActiveApp(key)}
           featureAccess={myUser?.featureAccess}
           isAdmin={myUser?.isAdmin === true && !!authTokenRef.current}

@@ -32,6 +32,7 @@ import {
 import { loadAssistantCache, saveAssistantCache } from "../services/storage";
 import type { User } from "../types/chat";
 import type { AssistantChat, AssistantMessage } from "../types/history";
+import Markdown from "react-native-markdown-display";
 
 type Props = {
   socket: Socket;
@@ -77,7 +78,12 @@ type ThemeColors = (typeof colors)["light"];
 function displayDate(value: string): string {
   const date = new Date(value);
   if (Number.isNaN(date.getTime())) return "";
-  return date.toLocaleDateString(undefined, { month: "short", day: "numeric" });
+  return date.toLocaleString(undefined, {
+    month: "short",
+    day: "numeric",
+    hour: "numeric",
+    minute: "2-digit",
+  });
 }
 
 export default function HistoryAssistantScreen({
@@ -104,6 +110,7 @@ export default function HistoryAssistantScreen({
   const [draft, setDraft] = useState("");
   const [busy, setBusy] = useState(false);
   const [historyOpen, setHistoryOpen] = useState(false);
+  const [historyLoaded, setHistoryLoaded] = useState(false);
   const [error, setError] = useState("");
   const scrollRef = useRef<ScrollViewInstance>(null);
   const activeChatIdRef = useRef<string | null>(null);
@@ -143,11 +150,15 @@ export default function HistoryAssistantScreen({
       setMessagesByChat(cached.messagesByChat);
       setActiveChatId(cached.chats[0]?.id ?? null);
 
-      if (!connected) return;
+      if (!connected) {
+        setHistoryLoaded(true);
+        return;
+      }
       const result = await getAssistantChats(socket);
       if (!active) return;
       if (!result.ok) {
         setError(result.error);
+        setHistoryLoaded(true);
         return;
       }
       setError("");
@@ -169,11 +180,17 @@ export default function HistoryAssistantScreen({
           setMessagesByChat(nextCache.messagesByChat);
         }
       }
-      if (active) await persistCache(nextCache.chats, nextCache.messagesByChat);
+      if (active) {
+        await persistCache(nextCache.chats, nextCache.messagesByChat);
+        setHistoryLoaded(true);
+      }
     })()
       .catch((loadError: unknown) => {
         console.error("[assistant] History load failed:", loadError);
-        if (active) setError("Could not load your saved assistant history.");
+        if (active) {
+          setError("Could not load your saved assistant history.");
+          setHistoryLoaded(true);
+        }
       });
 
     return () => {
@@ -258,7 +275,7 @@ export default function HistoryAssistantScreen({
   const send = useCallback(
     async (text = draft) => {
       const question = text.trim();
-      if (!question || busy) return;
+      if (!question || busy || !historyLoaded) return;
       if (!connected) {
         setError("Connect to the internet to search your latest saved history.");
         return;
@@ -353,6 +370,7 @@ export default function HistoryAssistantScreen({
       chats,
       connected,
       draft,
+      historyLoaded,
       messagesByChat,
       persistCache,
       socket,
@@ -415,7 +433,12 @@ export default function HistoryAssistantScreen({
           keyboardShouldPersistTaps="handled"
           onContentSizeChange={() => scrollRef.current?.scrollToEnd({ animated: true })}
         >
-          {messages.length === 0 ? (
+          {!historyLoaded ? (
+            <View style={styles.loadingState}>
+              <ActivityIndicator color={theme.accent} />
+              <Text style={styles.muted}>Loading saved assistant history…</Text>
+            </View>
+          ) : messages.length === 0 ? (
             <View style={styles.emptyState}>
               <View style={styles.assistantIcon}>
                 <Ionicons name="sparkles" size={24} color={theme.accent} />
@@ -463,14 +486,37 @@ export default function HistoryAssistantScreen({
                       : styles.assistantBubble,
                   ]}
                 >
-                  <Text
-                    style={[
-                      styles.messageText,
-                      message.role === "user" && styles.userMessageText,
-                    ]}
-                  >
-                    {message.text}
-                  </Text>
+                  {message.role === "user" ? (
+                    <Text
+                      style={[styles.messageText, styles.userMessageText]}
+                    >
+                      {message.text}
+                    </Text>
+                  ) : (
+                    <Markdown
+                      style={{
+                        body: {
+                          color: theme.text,
+                          fontSize: 14,
+                          lineHeight: 21,
+                        },
+                        heading1: { color: theme.text, fontSize: 22, fontWeight: "700" },
+                        heading2: { color: theme.text, fontSize: 19, fontWeight: "700" },
+                        heading3: { color: theme.text, fontSize: 17, fontWeight: "700" },
+                        strong: { color: theme.text, fontWeight: "700" },
+                        paragraph: { marginTop: 0, marginBottom: 10 },
+                        bullet_list: { marginVertical: 6 },
+                        ordered_list: { marginVertical: 6 },
+                        list_item: { marginBottom: 5 },
+                        code_inline: { backgroundColor: theme.surfaceAlt, color: theme.accent },
+                        fence: { backgroundColor: theme.surfaceAlt, color: theme.text, padding: 12, borderRadius: 8 },
+                        blockquote: { borderLeftColor: theme.accent, backgroundColor: theme.surfaceAlt },
+                        link: { color: theme.accent },
+                      }}
+                    >
+                      {message.text}
+                    </Markdown>
+                  )}
                   <Text
                     style={[
                       styles.messageTime,
@@ -637,6 +683,13 @@ function createStyles(theme: ThemeColors) {
     headerSubtitle: { color: theme.secondaryText, fontSize: 11, marginTop: 2 },
     conversation: { flex: 1 },
     messageContent: { flexGrow: 1, padding: 16, paddingBottom: 24 },
+    loadingState: {
+      flex: 1,
+      minHeight: 220,
+      alignItems: "center",
+      justifyContent: "center",
+      gap: 10,
+    },
     loading: {
       flex: 1,
       minHeight: 180,

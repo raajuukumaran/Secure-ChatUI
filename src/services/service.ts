@@ -305,7 +305,11 @@ export function sendAssistantQuestion(
   return emitRequest(
     socket,
     "assistant:message:send",
-    chatId ? { chatId, text } : { text },
+    {
+      ...(chatId ? { chatId } : {}),
+      text,
+      timezoneOffsetMinutes: new Date().getTimezoneOffset(),
+    },
   );
 }
 
@@ -352,6 +356,36 @@ export function recordGameCompletion(
   completion: GameCompletion,
 ): Promise<ActionResult> {
   return emitRequest(socket, "game:record", completion);
+}
+
+export type GameLeaderboardEntry = {
+  userId: string;
+  name: string;
+  avatar?: string;
+  score: number;
+  wins: number;
+};
+
+export function getGameLeaderboard(
+  socket: Socket,
+  gameKey: string,
+): Promise<
+  | { ok: true; entries: GameLeaderboardEntry[] }
+  | { ok: false; error: string }
+> {
+  return new Promise((resolve) => {
+    if (!socket.connected) {
+      resolve({ ok: false, error: "You are disconnected from the server." });
+      return;
+    }
+    socket.emit(
+      "game:leaderboard",
+      { gameKey },
+      (result:
+        | { ok: true; entries: GameLeaderboardEntry[] }
+        | { ok: false; error: string }) => resolve(result),
+    );
+  });
 }
 
 export function getCallHistory(

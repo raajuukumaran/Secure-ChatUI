@@ -16,21 +16,26 @@ import { ScaledText as Text } from "../ScaledText";
 import { SafeAreaView } from "react-native-safe-area-context";
 import { Ionicons } from "@expo/vector-icons";
 import AsyncStorage from "@react-native-async-storage/async-storage";
+import type { Socket } from "socket.io-client";
 
 import { useTheme } from "../../context/ThemeContext";
+import type { User } from "../../types/chat";
 import type { GameCompletionDraft } from "../../types/history";
 
 type Props = {
   onBack: () => void;
   onUpgrade?: (feature?: string) => void;
   onGameComplete?: (result: GameCompletionDraft) => void;
+  socket?: Socket;
+  currentUser?: User;
+  users?: User[];
 };
 
 type Cell = "X" | "O" | null;
 type Board = Cell[];
-type Mode = "ai" | "local";
+type Mode = "ai" | "local" | "online";
 type Status = "playing" | "won-x" | "won-o" | "draw";
-type GamePhase = "toss" | "playing";
+type GamePhase = "menu" | "toss" | "playing";
 
 const WIN_LINES: number[][] = [
   [0, 1, 2],
@@ -304,6 +309,9 @@ export default function TicTacToeGame({
   onBack,
   onUpgrade,
   onGameComplete,
+  socket,
+  currentUser,
+  users = [],
 }: Props) {
   const systemColorScheme = useColorScheme();
   const { appTheme } = useTheme();
@@ -314,7 +322,7 @@ export default function TicTacToeGame({
   const theme: ThemeColors = isDark ? themes.dark : themes.light;
   const styles = useMemo(() => createStyles(theme), [theme]);
 
-  const [phase, setPhase] = useState<GamePhase>("toss");
+  const [phase, setPhase] = useState<GamePhase>("menu");
   const [playerStarts, setPlayerStarts] = useState(true);
   const [board, setBoard] = useState<Board>(Array(9).fill(null));
   const [turn, setTurn] = useState<"X" | "O">("X");
@@ -323,6 +331,11 @@ export default function TicTacToeGame({
   const [winLine, setWinLine] = useState<number[] | null>(null);
   const [aiThinking, setAiThinking] = useState(false);
   const [menuOpen, setMenuOpen] = useState(false);
+  const [friendPickerOpen, setFriendPickerOpen] = useState(false);
+  const [incomingInvite, setIncomingInvite] = useState<{ from: string; fromName: string } | null>(null);
+  const [pendingInviteName, setPendingInviteName] = useState<string | null>(null);
+  const [onlineGameId, setOnlineGameId] = useState<string | null>(null);
+  const [onlineSymbol, setOnlineSymbol] = useState<"X" | "O">("X");
   const [stats, setStats] = useState<Stats>(EMPTY_STATS);
   const [hintIndex, setHintIndex] = useState<number | null>(null);
 
@@ -372,6 +385,57 @@ export default function TicTacToeGame({
     setHintIndex(null);
   }, []);
 
+  useEffect(() => {
+    if (!socket) return;
+    const onInvite = (payload: { from: string; fromName?: string }) => {
+      setIncomingInvite({ from: payload.from, fromName: payload.fromName ?? "A friend" });
+    };
+    const onRejected = () => setPendingInviteName(null);
+    const onStarted = (payload: { gameId: string; xId: string; oId: string }) => {
+      setMode("online");
+      setOnlineGameId(payload.gameId);
+      setOnlineSymbol(payload.xId === currentUser?.id ? "X" : "O");
+      setPlayerStarts(payload.xId === currentUser?.id);
+      setTurn("X");
+      setBoard(Array(9).fill(null));
+      setStatus("playing");
+      setWinLine(null);
+      setSecondsLeft(TURN_SECONDS);
+      completionRecordedRef.current = false;
+      setPendingInviteName(null);
+      setFriendPickerOpen(false);
+      setIncomingInvite(null);
+      setPhase("playing");
+    };
+    const onMove = (payload: { index: number; symbol: "X" | "O" }) => {
+      setBoard((prev) => {
+        if (prev[payload.index] !== null) return prev;
+        const next = [...prev];
+        next[payload.index] = payload.symbol;
+        return next;
+      });
+      setTurn(payload.symbol === "X" ? "O" : "X");
+      setAiThinking(false);
+    };
+    const onEnded = () => {
+      setOnlineGameId(null);
+      setStatus("draw");
+    };
+
+    socket.on("tictactoe:invite", onInvite);
+    socket.on("tictactoe:invite-rejected", onRejected);
+    socket.on("tictactoe:started", onStarted);
+    socket.on("tictactoe:move", onMove);
+    socket.on("tictactoe:ended", onEnded);
+    return () => {
+      socket.off("tictactoe:invite", onInvite);
+      socket.off("tictactoe:invite-rejected", onRejected);
+      socket.off("tictactoe:started", onStarted);
+      socket.off("tictactoe:move", onMove);
+      socket.off("tictactoe:ended", onEnded);
+    };
+  }, [socket, currentUser?.id]);
+
   const startGameAfterToss = useCallback(
     (starts: boolean, nextMode: Mode = mode) => {
       setPlayerStarts(starts);
@@ -413,8 +477,7 @@ export default function TicTacToeGame({
       setMode(nextMode);
       setMenuOpen(false);
       setSecondsLeft(TURN_SECONDS);
-      // Go back to toss so a fresh game always has a toss
-      setPhase("toss");
+      setPhase(nextMode === "online" ? "menu" : "toss");
     },
     [mode, clearTimer, clearHint],
   );
@@ -599,6 +662,7 @@ export default function TicTacToeGame({
       if (status !== "playing") return;
       if (board[index] !== null) return;
       if (mode === "ai" && turn !== humanIs) return;
+      if (mode === "online" && turn !== onlineSymbol) return;
 
       clearHint();
 
@@ -606,8 +670,15 @@ export default function TicTacToeGame({
       next[index] = turn;
       setBoard(next);
       setTurn(turn === "X" ? "O" : "X");
+      if (mode === "online" && onlineGameId && socket) {
+        socket.emit("tictactoe:move", {
+          gameId: onlineGameId,
+          index,
+          symbol: turn,
+        });
+      }
     },
-    [board, turn, status, mode, humanIs, clearHint, phase],
+    [board, turn, status, mode, humanIs, clearHint, phase, onlineSymbol, onlineGameId, socket],
   );
 
   const requestHint = useCallback(() => {
@@ -649,6 +720,153 @@ export default function TicTacToeGame({
   const canHint =
     phase === "playing" && status === "playing" && mode === "ai" && turn === humanIs;
 
+  const sendFriendInvite = (friend: User) => {
+    if (!socket) return;
+    setPendingInviteName(friend.name);
+    socket.emit(
+      "tictactoe:invite",
+      { to: friend.id },
+      (result: { ok: boolean; error?: string }) => {
+        if (!result.ok) setPendingInviteName(null);
+      },
+    );
+  };
+
+  const respondToInvite = (accept: boolean) => {
+    if (!incomingInvite || !socket) return;
+    socket.emit("tictactoe:respond", { from: incomingInvite.from, accept });
+    if (!accept) setIncomingInvite(null);
+  };
+
+  const openOnlineFriends = () => {
+    setMenuOpen(false);
+    setMode("online");
+    setFriendPickerOpen(true);
+  };
+
+  const chooseMode = (nextMode: Mode) => {
+    setMode(nextMode);
+    setBoard(Array(9).fill(null));
+    setTurn("X");
+    setStatus("playing");
+    setWinLine(null);
+    setSecondsLeft(TURN_SECONDS);
+    completionRecordedRef.current = false;
+    clearHint();
+    clearTimer();
+    if (nextMode === "online") {
+      setFriendPickerOpen(true);
+    } else {
+      setPhase("toss");
+    }
+  };
+
+  if (phase === "menu") {
+    return (
+      <SafeAreaView style={styles.safe} edges={["top", "left", "right", "bottom"]}>
+        <StatusBar barStyle={isDark ? "light-content" : "dark-content"} />
+        <View style={styles.header}>
+          <TouchableOpacity onPress={onBack} style={styles.backButton}>
+            <Ionicons name="arrow-back" size={24} color={theme.text} />
+          </TouchableOpacity>
+          <View style={styles.headerCenter}>
+            <Text style={styles.headerTitle}>Tic-Tac-Toe</Text>
+          </View>
+          <View style={{ width: 44 }} />
+        </View>
+        <View style={styles.modeMenu}>
+          <Text style={styles.modeMenuTitle}>Choose a match</Text>
+          <TouchableOpacity style={styles.modeCard} onPress={() => chooseMode("ai")} activeOpacity={0.8}>
+            <Ionicons name="hardware-chip-outline" size={30} color={theme.accent} />
+            <View style={styles.modeCardText}>
+              <Text style={styles.modeCardTitle}>Play with AI</Text>
+              <Text style={styles.modeCardSubtitle}>Challenge the computer</Text>
+            </View>
+            <Ionicons name="chevron-forward" size={20} color={theme.secondaryText} />
+          </TouchableOpacity>
+          <TouchableOpacity style={styles.modeCard} onPress={() => chooseMode("online")} activeOpacity={0.8}>
+            <Ionicons name="globe-outline" size={30} color={theme.accent} />
+            <View style={styles.modeCardText}>
+              <Text style={styles.modeCardTitle}>Play with Friends</Text>
+              <Text style={styles.modeCardSubtitle}>Invite an online friend</Text>
+            </View>
+            <Ionicons name="chevron-forward" size={20} color={theme.secondaryText} />
+          </TouchableOpacity>
+          <TouchableOpacity style={styles.modeCard} onPress={() => chooseMode("local")} activeOpacity={0.8}>
+            <Ionicons name="people-outline" size={30} color={theme.accent} />
+            <View style={styles.modeCardText}>
+              <Text style={styles.modeCardTitle}>Friends Offline</Text>
+              <Text style={styles.modeCardSubtitle}>Two players on this device</Text>
+            </View>
+            <Ionicons name="chevron-forward" size={20} color={theme.secondaryText} />
+          </TouchableOpacity>
+        </View>
+
+        {incomingInvite && (
+          <Modal visible transparent animationType="fade">
+            <View style={[styles.resultOverlay, { backgroundColor: theme.overlay }]}>
+              <Ionicons name="game-controller-outline" size={54} color={theme.accent} />
+              <Text style={styles.resultTitle}>{incomingInvite.fromName} invited you</Text>
+              <TouchableOpacity
+                onPress={() => respondToInvite(true)}
+                style={[styles.primaryBtn, { backgroundColor: theme.accent }]}
+              >
+                <Text style={styles.primaryBtnText}>Accept</Text>
+              </TouchableOpacity>
+              <TouchableOpacity onPress={() => respondToInvite(false)}>
+                <Text style={{ color: theme.danger, marginTop: 12 }}>Decline</Text>
+              </TouchableOpacity>
+            </View>
+          </Modal>
+        )}
+
+        <Modal
+          visible={friendPickerOpen}
+          transparent
+          animationType="slide"
+          onRequestClose={() => setFriendPickerOpen(false)}
+        >
+          <View style={[styles.friendSheet, { backgroundColor: theme.overlay }]}>
+            <View style={styles.sheetHandle} />
+            <Text style={styles.sheetTitle}>Choose an online friend</Text>
+            {users.filter((friend) => friend.id !== currentUser?.id && friend.online).map((friend) => (
+              <TouchableOpacity
+                key={friend.id}
+                style={styles.friendRow}
+                disabled={pendingInviteName !== null}
+                onPress={() => sendFriendInvite(friend)}
+              >
+                <View style={styles.friendAvatar}>
+                  <Text style={styles.friendAvatarText}>{friend.name.charAt(0).toUpperCase()}</Text>
+                </View>
+                <View style={{ flex: 1 }}>
+                  <Text style={styles.sheetRowTitle}>{friend.name}</Text>
+                  <Text style={styles.sheetRowSubtitle}>Online</Text>
+                </View>
+                <Ionicons name="send-outline" size={20} color={theme.accent} />
+              </TouchableOpacity>
+            ))}
+            {users.filter((friend) => friend.id !== currentUser?.id && friend.online).length === 0 && (
+              <Text style={styles.sheetRowSubtitle}>No friends are online right now.</Text>
+            )}
+            {pendingInviteName && (
+              <Text style={styles.sheetRowSubtitle}>Waiting for {pendingInviteName} to accept...</Text>
+            )}
+            <TouchableOpacity
+              style={[styles.primaryBtn, { backgroundColor: theme.surfaceAlt }]}
+              onPress={() => {
+                setFriendPickerOpen(false);
+                setPendingInviteName(null);
+              }}
+            >
+              <Text style={[styles.primaryBtnText, { color: theme.text }]}>Cancel</Text>
+            </TouchableOpacity>
+          </View>
+        </Modal>
+      </SafeAreaView>
+    );
+  }
+
   // ----- Toss phase -----
   if (phase === "toss") {
     return (
@@ -662,12 +880,22 @@ export default function TicTacToeGame({
             <Text style={styles.headerTitle}>Tic-Tac-Toe</Text>
             <View style={styles.headerModePill}>
               <Ionicons
-                name={mode === "ai" ? "hardware-chip-outline" : "people-outline"}
+                name={
+                  mode === "ai"
+                    ? "hardware-chip-outline"
+                    : mode === "online"
+                      ? "globe-outline"
+                      : "people-outline"
+                }
                 size={11}
                 color={theme.accent}
               />
               <Text style={styles.headerModeText}>
-                {mode === "ai" ? "vs AI" : "2 players"}
+                {mode === "ai"
+                  ? "Play with AI"
+                  : mode === "online"
+                    ? "Play with Friends"
+                    : "Friends Offline"}
               </Text>
             </View>
           </View>
@@ -699,12 +927,22 @@ export default function TicTacToeGame({
           <Text style={styles.headerTitle}>Tic-Tac-Toe</Text>
           <View style={styles.headerModePill}>
             <Ionicons
-              name={mode === "ai" ? "hardware-chip-outline" : "people-outline"}
+              name={
+                mode === "ai"
+                  ? "hardware-chip-outline"
+                  : mode === "online"
+                    ? "globe-outline"
+                    : "people-outline"
+              }
               size={11}
               color={theme.accent}
             />
             <Text style={styles.headerModeText}>
-              {mode === "ai" ? "vs AI" : "2 players"}
+              {mode === "ai"
+                ? "Play with AI"
+                : mode === "online"
+                  ? "Play with Friends"
+                  : "Friends Offline"}
             </Text>
           </View>
         </View>
@@ -740,7 +978,7 @@ export default function TicTacToeGame({
               { color: mode === "ai" ? "#FFFFFF" : theme.text },
             ]}
           >
-            vs AI
+            Play with AI
           </Text>
         </TouchableOpacity>
 
@@ -766,31 +1004,98 @@ export default function TicTacToeGame({
               { color: mode === "local" ? "#FFFFFF" : theme.text },
             ]}
           >
-            2 players
+            Friends Offline
           </Text>
         </TouchableOpacity>
 
         <TouchableOpacity
-          onPress={() => {
-            if (onUpgrade) onUpgrade("Play with Friends");
-            else
-              Alert.alert(
-                "Pro feature",
-                "Playing with friends online is a Pro feature. Coming soon.",
-              );
-          }}
+          onPress={openOnlineFriends}
           activeOpacity={0.7}
-          style={[styles.modeChip, styles.modeChipLocked]}
+          style={[
+            styles.modeChip,
+            mode === "online" && {
+              backgroundColor: theme.accent,
+              borderColor: theme.accent,
+            },
+          ]}
         >
-          <Ionicons name="globe-outline" size={14} color={theme.premium} />
-          <Text style={[styles.modeChipText, { color: theme.premium }]}>
+          <Ionicons
+            name="globe-outline"
+            size={14}
+            color={mode === "online" ? "#FFFFFF" : theme.text}
+          />
+          <Text
+            style={[
+              styles.modeChipText,
+              { color: mode === "online" ? "#FFFFFF" : theme.text },
+            ]}
+          >
             Friends
           </Text>
-          <View style={styles.proBadgeMini}>
-            <Text style={styles.proBadgeMiniText}>PRO</Text>
-          </View>
         </TouchableOpacity>
       </View>
+
+      {incomingInvite && (
+        <Modal visible transparent animationType="fade">
+          <View style={[styles.resultOverlay, { backgroundColor: theme.overlay }]}>
+            <Ionicons name="game-controller-outline" size={54} color={theme.accent} />
+            <Text style={styles.resultTitle}>{incomingInvite.fromName} invited you</Text>
+            <TouchableOpacity
+              onPress={() => respondToInvite(true)}
+              style={[styles.primaryBtn, { backgroundColor: theme.accent }]}
+            >
+              <Text style={styles.primaryBtnText}>Accept</Text>
+            </TouchableOpacity>
+            <TouchableOpacity onPress={() => respondToInvite(false)}>
+              <Text style={{ color: theme.danger, marginTop: 12 }}>Decline</Text>
+            </TouchableOpacity>
+          </View>
+        </Modal>
+      )}
+
+      <Modal
+        visible={friendPickerOpen}
+        transparent
+        animationType="slide"
+        onRequestClose={() => setFriendPickerOpen(false)}
+      >
+        <View style={[styles.friendSheet, { backgroundColor: theme.overlay }]}>
+          <View style={styles.sheetHandle} />
+          <Text style={styles.sheetTitle}>Choose an online friend</Text>
+          {users.filter((friend) => friend.id !== currentUser?.id && friend.online).map((friend) => (
+            <TouchableOpacity
+              key={friend.id}
+              style={styles.friendRow}
+              disabled={pendingInviteName !== null}
+              onPress={() => sendFriendInvite(friend)}
+            >
+              <View style={styles.friendAvatar}>
+                <Text style={styles.friendAvatarText}>{friend.name.charAt(0).toUpperCase()}</Text>
+              </View>
+              <View style={{ flex: 1 }}>
+                <Text style={styles.sheetRowTitle}>{friend.name}</Text>
+                <Text style={styles.sheetRowSubtitle}>Online</Text>
+              </View>
+              <Ionicons name="send-outline" size={20} color={theme.accent} />
+            </TouchableOpacity>
+          ))}
+          {users.filter((friend) => friend.id !== currentUser?.id && friend.online).length === 0 && (
+            <Text style={styles.sheetRowSubtitle}>No friends are online right now.</Text>
+          )}
+          {pendingInviteName && (
+            <Text style={styles.sheetRowSubtitle}>Waiting for {pendingInviteName} to accept...</Text>
+          )}
+          <TouchableOpacity
+            style={[styles.primaryBtn, { backgroundColor: theme.surfaceAlt }]}
+            onPress={() => {
+              setFriendPickerOpen(false);
+              setPendingInviteName(null);
+            }}
+          >
+            <Text style={[styles.primaryBtnText, { color: theme.text }]}>Cancel</Text>
+          </TouchableOpacity>
+        </View>
+      </Modal>
 
       <View style={styles.statusRow}>
         <View style={styles.statusBanner}>
@@ -809,7 +1114,11 @@ export default function TicTacToeGame({
                     : aiThinking
                       ? "AI thinking…"
                       : "AI turn"
-                  : `Player ${turn}'s turn`}
+                  : mode === "online"
+                    ? turn === onlineSymbol
+                      ? "Your turn"
+                      : "Friend's turn"
+                    : `Player ${turn}'s turn`}
               </Text>
               <View
                 style={[
@@ -1100,15 +1409,7 @@ export default function TicTacToeGame({
               </TouchableOpacity>
 
               <TouchableOpacity
-                onPress={() => {
-                  setMenuOpen(false);
-                  if (onUpgrade) onUpgrade("Play with Friends");
-                  else
-                    Alert.alert(
-                      "Pro feature",
-                      "Online play with friends is a Pro feature. Coming soon.",
-                    );
-                }}
+                onPress={openOnlineFriends}
                 style={styles.sheetRow}
                 activeOpacity={0.7}
               >
@@ -1121,16 +1422,15 @@ export default function TicTacToeGame({
                   <Ionicons
                     name="globe-outline"
                     size={18}
-                    color={theme.premium}
+                    color={theme.accent}
                   />
                 </View>
                 <View style={{ flex: 1 }}>
                   <Text style={styles.sheetRowTitle}>
                     Play with Friends
-                    <Text style={{ color: theme.premium }}>{"  "}PRO</Text>
                   </Text>
                   <Text style={styles.sheetRowSubtitle}>
-                    Online multiplayer — coming soon
+                    Invite an online friend
                   </Text>
                 </View>
               </TouchableOpacity>
@@ -1394,6 +1694,65 @@ function createStyles(theme: ThemeColors) {
     primaryBtnText: { color: "#FFFFFF", fontSize: 15, fontWeight: "700" },
     backLink: { marginTop: 12, paddingVertical: 8 },
     backLinkText: { fontSize: 13, fontWeight: "700" },
+
+    modeMenu: {
+      flex: 1,
+      justifyContent: "center",
+      gap: 12,
+      paddingHorizontal: 20,
+    },
+    modeMenuTitle: {
+      fontSize: 24,
+      fontWeight: "800",
+      color: theme.text,
+      textAlign: "center",
+      marginBottom: 12,
+    },
+    modeCard: {
+      flexDirection: "row",
+      alignItems: "center",
+      gap: 14,
+      borderRadius: 16,
+      borderWidth: 1,
+      borderColor: theme.border,
+      backgroundColor: theme.surface,
+      padding: 16,
+    },
+    modeCardText: { flex: 1 },
+    modeCardTitle: { fontSize: 16, fontWeight: "800", color: theme.text },
+    modeCardSubtitle: { fontSize: 12, color: theme.secondaryText, marginTop: 3 },
+
+    friendSheet: {
+      marginTop: "auto",
+      maxHeight: "70%",
+      borderTopLeftRadius: 24,
+      borderTopRightRadius: 24,
+      borderWidth: 1,
+      borderColor: theme.border,
+      paddingHorizontal: 20,
+      paddingTop: 10,
+      paddingBottom: 24,
+    },
+    friendRow: {
+      flexDirection: "row",
+      alignItems: "center",
+      gap: 12,
+      borderRadius: 14,
+      backgroundColor: theme.surface,
+      borderWidth: 1,
+      borderColor: theme.border,
+      padding: 12,
+      marginBottom: 8,
+    },
+    friendAvatar: {
+      width: 42,
+      height: 42,
+      borderRadius: 21,
+      alignItems: "center",
+      justifyContent: "center",
+      backgroundColor: theme.accent,
+    },
+    friendAvatarText: { color: "#FFFFFF", fontSize: 18, fontWeight: "800" },
 
     sheetOverlay: {
       flex: 1,

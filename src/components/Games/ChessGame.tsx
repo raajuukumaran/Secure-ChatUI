@@ -9,17 +9,23 @@ import { Ionicons } from "@expo/vector-icons";
 import { Chessboard, type ChessboardRef, type Move } from "@og-nav/expo-chessboard";
 import { Chess } from "chess.ts";
 import { Game as ChessEngine } from "js-chess-engine";
+import type { Socket } from "socket.io-client";
 
 import { useTheme } from "../../context/ThemeContext";
 import type { GameCompletionDraft } from "../../types/history";
+import type { User } from "../../types/chat";
 
 type Props = {
   onBack: () => void;
   onUpgrade?: (feature?: string) => void;
   onGameComplete?: (result: GameCompletionDraft) => void;
+  socket?: Socket;
+  currentUser?: User;
+  users?: User[];
 };
 type Difficulty = 1 | 2 | 3 | 4 | 5;
-type GamePhase = "toss" | "playing";
+type GamePhase = "menu" | "toss" | "playing";
+type GameMode = "friends-online" | "ai" | "friends-offline";
 
 const AI_DELAY_MS = 400;
 const HINT_DURATION_MS = 4000;
@@ -51,7 +57,15 @@ function getBoardSquare(row: number, column: number, flipped: boolean): string {
   return `${String.fromCharCode(97 + file)}${rank}`;
 }
 
-function CoinTossScreen({ onResult, theme, styles }: { onResult: (playerIsWhite: boolean) => void; theme: ThemeColors; styles: any; }) {
+function CoinTossScreen({
+  onResult,
+  theme,
+  styles,
+}: {
+  onResult: (playerIsWhite: boolean) => void;
+  theme: ThemeColors;
+  styles: any;
+}) {
   const [flipping, setFlipping] = useState(false);
   const [result, setResult] = useState<"heads" | "tails" | null>(null);
   const flipAnim = useRef(new Animated.Value(0)).current;
@@ -61,9 +75,11 @@ function CoinTossScreen({ onResult, theme, styles }: { onResult: (playerIsWhite:
     setFlipping(true);
     setResult(null);
     flipAnim.setValue(0);
-
     Animated.timing(flipAnim, {
-      toValue: 10, duration: 1200, easing: Easing.out(Easing.cubic), useNativeDriver: Platform.OS !== "web",
+      toValue: 10,
+      duration: 1200,
+      easing: Easing.out(Easing.cubic),
+      useNativeDriver: Platform.OS !== "web",
     }).start(() => {
       const isHeads = Math.random() > 0.5;
       setResult(isHeads ? "heads" : "tails");
@@ -72,19 +88,28 @@ function CoinTossScreen({ onResult, theme, styles }: { onResult: (playerIsWhite:
     });
   };
 
-  const rotateY = flipAnim.interpolate({ inputRange: [0, 10], outputRange: ["0deg", "3600deg"] });
+  const rotateY = flipAnim.interpolate({
+    inputRange: [0, 10],
+    outputRange: ["0deg", "3600deg"],
+  });
 
   return (
     <View style={styles.tossContainer}>
       <Text style={styles.tossTitle}>Coin Toss</Text>
-      <Text style={styles.tossSubtitle}>Heads = You play White (First)</Text>
+      <Text style={styles.tossSubtitle}>Heads = Play White first</Text>
       <TouchableOpacity onPress={flipCoin} disabled={flipping} activeOpacity={0.8}>
         <Animated.View style={[styles.coin, { transform: [{ rotateY }] }]}>
-          <Text style={styles.coinText}>{result ? (result === "heads" ? "♔" : "♚") : "?"}</Text>
+          <Text style={styles.coinText}>
+            {result ? (result === "heads" ? "♔" : "♚") : "?"}
+          </Text>
         </Animated.View>
       </TouchableOpacity>
       <Text style={styles.tossStatus}>
-        {flipping ? "Flipping..." : result ? (result === "heads" ? "You are White!" : "You are Black!") : "Tap the coin to flip"}
+        {flipping
+          ? "Flipping..."
+          : result
+            ? (result === "heads" ? "You are White!" : "You are Black!")
+            : "Tap the coin to toss"}
       </Text>
     </View>
   );
@@ -94,6 +119,9 @@ export default function ChessGame({
   onBack,
   onUpgrade,
   onGameComplete,
+  socket,
+  currentUser,
+  users = [],
 }: Props) {
   const systemColorScheme = useColorScheme();
   const { width: screenWidth, height: screenHeight } = useWindowDimensions();
@@ -109,8 +137,13 @@ export default function ChessGame({
   const chess = useMemo(() => new Chess(), []);
   const boardRef = useRef<ChessboardRef>(null);
 
-  const [phase, setPhase] = useState<GamePhase>("toss");
+  const [phase, setPhase] = useState<GamePhase>("menu");
+  const [mode, setMode] = useState<GameMode>("friends-online");
   const [playerIsWhite, setPlayerIsWhite] = useState(true);
+  const [onlineGameId, setOnlineGameId] = useState<string | null>(null);
+  const [friendPickerOpen, setFriendPickerOpen] = useState(false);
+  const [incomingInvite, setIncomingInvite] = useState<{ from: string; fromName: string } | null>(null);
+  const [pendingInviteName, setPendingInviteName] = useState<string | null>(null);
   const [fen, setFen] = useState(chess.fen());
   const [thinking, setThinking] = useState(false);
   const [status, setStatus] = useState<"playing" | "won" | "lost" | "draw">("playing");
@@ -119,12 +152,74 @@ export default function ChessGame({
   const [hintSquares, setHintSquares] = useState<{ from: string; to: string } | null>(null);
   const [nativeSelectedSquare, setNativeSelectedSquare] = useState<string | null>(null);
   const hintTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const suppressLocalMoveRef = useRef(false);
   const completionRecordedRef = useRef(false);
 
   const clearHint = useCallback(() => {
     if (hintTimerRef.current) { clearTimeout(hintTimerRef.current); hintTimerRef.current = null; }
     setHint(null); setHintSquares(null);
   }, []);
+
+  useEffect(() => {
+    if (!socket) return;
+
+    const onInvite = (payload: { from: string; fromName?: string }) => {
+      setIncomingInvite({
+        from: payload.from,
+        fromName: payload.fromName ?? "A friend",
+      });
+    };
+    const onInviteRejected = () => {
+      setPendingInviteName(null);
+    };
+    const onStarted = (payload: {
+      gameId: string;
+      whiteId: string;
+      blackId: string;
+    }) => {
+      chess.load("rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1");
+      setMode("friends-online");
+      setOnlineGameId(payload.gameId);
+      setPlayerIsWhite(payload.whiteId === currentUser?.id);
+      setFen(chess.fen());
+      setStatus("playing");
+      setThinking(payload.whiteId !== currentUser?.id);
+      setPendingInviteName(null);
+      setFriendPickerOpen(false);
+      setIncomingInvite(null);
+      setPhase("playing");
+    };
+    const onMove = (payload: { from: string; to: string; promotion?: string }) => {
+      suppressLocalMoveRef.current = true;
+      boardRef.current?.animateMove(
+        payload.from.toLowerCase(),
+        payload.to.toLowerCase(),
+        payload.promotion ?? "q",
+      );
+      setThinking(false);
+      setTimeout(() => {
+        suppressLocalMoveRef.current = false;
+      }, 100);
+    };
+    const onEnded = () => {
+      setOnlineGameId(null);
+      setStatus("draw");
+      setThinking(false);
+    };
+
+    socket.on("chess:invite", onInvite);
+    socket.on("chess:invite-rejected", onInviteRejected);
+    socket.on("chess:started", onStarted);
+    socket.on("chess:move", onMove);
+    socket.on("chess:ended", onEnded);
+    return () => {
+      socket.off("chess:invite", onInvite);
+      socket.off("chess:invite-rejected", onInviteRejected);
+      socket.off("chess:started", onStarted);
+      socket.off("chess:move", onMove);
+      socket.off("chess:ended", onEnded);
+    };
+  }, [socket, currentUser?.id, chess]);
 
   const startNewGame = useCallback(() => {
     // 重置 chess 实例：通过加载初始 FEN 来重置内部状态
@@ -136,8 +231,9 @@ export default function ChessGame({
     setShowTurnWaitIndicator(false);
     setNativeSelectedSquare(null);
     clearHint();
-    setPhase("toss");
-  }, [chess, clearHint]);
+    setOnlineGameId(null);
+    setPhase(mode === "friends-online" ? "menu" : "toss");
+  }, [chess, clearHint, mode]);
 
   useEffect(() => {
     if (
@@ -169,7 +265,7 @@ export default function ChessGame({
 
   // AI 走棋逻辑
   useEffect(() => {
-    if (phase !== "playing" || status !== "playing") return;
+    if (mode !== "ai" || phase !== "playing" || status !== "playing") return;
     const turn = chess.turn();
     const aiIsWhite = !playerIsWhite;
     const aiTurn = (aiIsWhite && turn === "w") || (!aiIsWhite && turn === "b");
@@ -194,7 +290,7 @@ export default function ChessGame({
       }
     }, AI_DELAY_MS);
     return () => clearTimeout(timer);
-  }, [phase, status, playerIsWhite, chess, fen]);
+  }, [mode, phase, status, playerIsWhite, chess, fen]);
 
   // 游戏结束检测
   useEffect(() => {
@@ -213,17 +309,36 @@ export default function ChessGame({
   // 处理用户拖拽
   const handleBoardMove = useCallback((move: Move) => {
     if (phase !== "playing" || status !== "playing") return;
+    if (suppressLocalMoveRef.current) {
+      setFen(chess.fen());
+      setThinking(false);
+      return;
+    }
 
     setShowTurnWaitIndicator(false);
     setNativeSelectedSquare(null);
     setFen(chess.fen());
-    if (move.color === (playerIsWhite ? "w" : "b")) {
+    if (mode === "ai") {
+      if (move.color === (playerIsWhite ? "w" : "b")) {
+        setThinking(true);
+        clearHint();
+      } else {
+        setThinking(false);
+      }
+    } else if (mode === "friends-offline") {
+      setThinking(false);
+      clearHint();
+    } else if (mode === "friends-online" && onlineGameId && socket) {
+      socket.emit("chess:move", {
+        gameId: onlineGameId,
+        from: move.from,
+        to: move.to,
+        promotion: move.promotion,
+      });
       setThinking(true);
       clearHint();
-    } else {
-      setThinking(false);
     }
-  }, [phase, status, playerIsWhite, chess, clearHint]);
+  }, [phase, status, mode, playerIsWhite, chess, clearHint, onlineGameId, socket]);
 
   const playerColor = playerIsWhite ? "w" : "b";
   const nativeLegalTargets = useMemo(
@@ -239,15 +354,22 @@ export default function ChessGame({
     (square: string) => {
       if (
         phase !== "playing" ||
-        status !== "playing" ||
-        chess.turn() !== playerColor
+        status !== "playing"
       ) {
         return;
       }
+      if (mode === "ai" && chess.turn() !== playerColor) return;
+      if (mode === "friends-online" && chess.turn() !== playerColor) return;
 
       const piece = chess.get(square);
       if (!nativeSelectedSquare) {
-        if (piece?.color === playerColor) setNativeSelectedSquare(square);
+        if (
+          mode === "friends-offline"
+            ? piece?.color === chess.turn()
+            : piece?.color === playerColor
+        ) {
+          setNativeSelectedSquare(square);
+        }
         return;
       }
 
@@ -270,15 +392,17 @@ export default function ChessGame({
       }
 
       setNativeSelectedSquare(
-        piece?.color === playerColor ? square : null,
+        (mode === "friends-offline" ? piece?.color === chess.turn() : piece?.color === playerColor)
+          ? square
+          : null,
       );
     },
-    [chess, nativeSelectedSquare, phase, playerColor, status],
+    [chess, nativeSelectedSquare, phase, playerColor, status, mode],
   );
 
   // 提示功能
   const requestHint = useCallback(() => {
-    if (phase !== "playing" || status !== "playing") return;
+    if (mode !== "ai" || phase !== "playing" || status !== "playing") return;
     const turn = chess.turn();
     const playerTurn = (playerIsWhite && turn === "w") || (!playerIsWhite && turn === "b");
     if (!playerTurn) return;
@@ -299,21 +423,203 @@ export default function ChessGame({
         setHint(null); setHintSquares(null);
       }, HINT_DURATION_MS);
     } catch (e) { console.warn("Hint failed:", e); }
-  }, [phase, status, playerIsWhite, chess]);
+  }, [mode, phase, status, playerIsWhite, chess]);
 
   useEffect(() => () => { if (hintTimerRef.current) clearTimeout(hintTimerRef.current); }, []);
+
+  const chooseMode = (nextMode: GameMode) => {
+    setMode(nextMode);
+    chess.load("rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1");
+    setFen(chess.fen());
+    if (nextMode === "friends-online") {
+      setFriendPickerOpen(true);
+      setPhase("menu");
+    } else {
+      setStatus("playing");
+      setPhase("toss");
+    }
+  };
+
+  const sendFriendInvite = (friend: User) => {
+    if (!socket) return;
+    setPendingInviteName(friend.name);
+    socket.emit(
+      "chess:invite",
+      { to: friend.id },
+      (result: { ok: boolean; error?: string }) => {
+        if (!result.ok) {
+          setPendingInviteName(null);
+        }
+      },
+    );
+  };
+
+  const respondToInvite = (accept: boolean) => {
+    if (!incomingInvite || !socket) return;
+    socket.emit(
+      "chess:respond",
+      { from: incomingInvite.from, accept },
+      (result: { ok: boolean; error?: string }) => {
+        if (!result.ok) setIncomingInvite(null);
+      },
+    );
+    if (!accept) setIncomingInvite(null);
+  };
+
+  if (phase === "menu") {
+    const onlineFriends = users.filter(
+      (friend) =>
+        friend.id !== currentUser?.id &&
+        friend.online === true,
+    );
+    return (
+      <SafeAreaView style={styles.safe} edges={["top", "left", "right", "bottom"]}>
+        <StatusBar barStyle={isDark ? "light-content" : "dark-content"} />
+        <View style={styles.header}>
+          <TouchableOpacity onPress={onBack} style={styles.backButton}>
+            <Ionicons name="arrow-back" size={24} color={theme.text} />
+          </TouchableOpacity>
+          <View style={styles.headerCenter}>
+            <Text style={styles.headerTitle}>Chess</Text>
+          </View>
+          <View style={styles.menuButton} />
+        </View>
+        <View style={styles.modeMenu}>
+          <Text style={styles.modeMenuTitle}>Choose a match</Text>
+          <TouchableOpacity
+            style={styles.modeCard}
+            onPress={() => chooseMode("friends-online")}
+            activeOpacity={0.8}
+          >
+            <Ionicons name="globe-outline" size={30} color={theme.accent} />
+            <View style={styles.modeCardText}>
+              <Text style={styles.modeCardTitle}>Play with Friends</Text>
+              <Text style={styles.modeCardSubtitle}>Send an invite and play online</Text>
+            </View>
+            <Ionicons name="chevron-forward" size={20} color={theme.secondaryText} />
+          </TouchableOpacity>
+          <TouchableOpacity
+            style={styles.modeCard}
+            onPress={() => chooseMode("ai")}
+            activeOpacity={0.8}
+          >
+            <Ionicons name="hardware-chip-outline" size={30} color={theme.accent} />
+            <View style={styles.modeCardText}>
+              <Text style={styles.modeCardTitle}>Play with AI</Text>
+              <Text style={styles.modeCardSubtitle}>Challenge the chess engine</Text>
+            </View>
+            <Ionicons name="chevron-forward" size={20} color={theme.secondaryText} />
+          </TouchableOpacity>
+          <TouchableOpacity
+            style={styles.modeCard}
+            onPress={() => chooseMode("friends-offline")}
+            activeOpacity={0.8}
+          >
+            <Ionicons name="people-outline" size={30} color={theme.accent} />
+            <View style={styles.modeCardText}>
+              <Text style={styles.modeCardTitle}>Play with Friends Offline</Text>
+              <Text style={styles.modeCardSubtitle}>Two players on this device</Text>
+            </View>
+            <Ionicons name="chevron-forward" size={20} color={theme.secondaryText} />
+          </TouchableOpacity>
+        </View>
+
+        {incomingInvite && (
+          <Modal visible transparent animationType="fade">
+            <View style={[styles.resultOverlay, { backgroundColor: theme.overlay }]}>
+              <Ionicons name="game-controller-outline" size={54} color={theme.accent} />
+              <Text style={styles.resultTitle}>{incomingInvite.fromName} invited you</Text>
+              <TouchableOpacity
+                onPress={() => respondToInvite(true)}
+                style={[styles.primaryBtn, { backgroundColor: theme.accent }]}
+              >
+                <Text style={styles.primaryBtnText}>Accept</Text>
+              </TouchableOpacity>
+              <TouchableOpacity onPress={() => respondToInvite(false)}>
+                <Text style={{ color: theme.danger, marginTop: 12 }}>Decline</Text>
+              </TouchableOpacity>
+            </View>
+          </Modal>
+        )}
+
+        <Modal visible={friendPickerOpen} transparent animationType="slide" onRequestClose={() => setFriendPickerOpen(false)}>
+          <View style={[styles.friendSheet, { backgroundColor: theme.overlay }]}>
+            <View style={styles.friendSheetHandle} />
+            <Text style={styles.friendSheetTitle}>Choose an online friend</Text>
+            {onlineFriends.length === 0 ? (
+              <Text style={styles.friendSheetEmpty}>No friends are online right now.</Text>
+            ) : (
+              onlineFriends.map((friend) => (
+                <TouchableOpacity
+                  key={friend.id}
+                  style={styles.friendRow}
+                  onPress={() => sendFriendInvite(friend)}
+                  disabled={pendingInviteName !== null}
+                >
+                  <View style={styles.friendAvatar}>
+                    <Text style={styles.friendAvatarText}>{friend.name.charAt(0).toUpperCase()}</Text>
+                  </View>
+                  <View style={{ flex: 1 }}>
+                    <Text style={styles.friendName}>{friend.name}</Text>
+                    <Text style={styles.friendStatus}>Online</Text>
+                  </View>
+                  {pendingInviteName === friend.name ? (
+                    <ActivityIndicator size="small" color={theme.accent} />
+                  ) : (
+                    <Ionicons name="send-outline" size={20} color={theme.accent} />
+                  )}
+                </TouchableOpacity>
+              ))
+            )}
+            {pendingInviteName && (
+              <Text style={styles.friendSheetEmpty}>Waiting for {pendingInviteName} to accept...</Text>
+            )}
+            <TouchableOpacity
+              onPress={() => {
+                setFriendPickerOpen(false);
+                setPendingInviteName(null);
+              }}
+              style={[styles.primaryBtn, { backgroundColor: theme.surfaceAlt }]}
+            >
+              <Text style={[styles.primaryBtnText, { color: theme.text }]}>Cancel</Text>
+            </TouchableOpacity>
+          </View>
+        </Modal>
+      </SafeAreaView>
+    );
+  }
 
   if (phase === "toss") {
     return (
       <SafeAreaView style={styles.safe} edges={["top", "left", "right", "bottom"]}>
         <StatusBar barStyle={isDark ? "light-content" : "dark-content"} />
-        <CoinTossScreen onResult={(isWhite) => { setPlayerIsWhite(isWhite); setThinking(!isWhite); setPhase("playing"); }} theme={theme} styles={styles} />
+        <View style={styles.header}>
+          <TouchableOpacity onPress={onBack} style={styles.backButton}>
+            <Ionicons name="arrow-back" size={24} color={theme.text} />
+          </TouchableOpacity>
+          <View style={styles.headerCenter}>
+            <Text style={styles.headerTitle}>Chess</Text>
+          </View>
+          <View style={styles.menuButton} />
+        </View>
+        <CoinTossScreen
+          onResult={(isWhite) => {
+            setPlayerIsWhite(isWhite);
+            setThinking(mode === "ai" && !isWhite);
+            setStatus("playing");
+            setPhase("playing");
+          }}
+          theme={theme}
+          styles={styles}
+        />
       </SafeAreaView>
     );
   }
 
-  // 关键：playerSide 始终为玩家所执的一方，保证可以拖动
-  const playerSide = playerIsWhite ? "white" : "black";
+  // AI and online modes have a fixed side; offline mode follows the current turn.
+  const boardPlayerIsWhite =
+    mode === "friends-offline" ? chess.turn() === "w" : playerIsWhite;
+  const playerSide = boardPlayerIsWhite ? "white" : "black";
 
   return (
     <SafeAreaView style={styles.safe} edges={["top", "left", "right", "bottom"]}>
@@ -326,8 +632,18 @@ export default function ChessGame({
         <View style={styles.headerCenter}>
           <Text style={styles.headerTitle}>Chess</Text>
           <View style={styles.headerModePill}>
-            <Ionicons name="people-outline" size={11} color={theme.accent} />
-            <Text style={styles.headerModeText}>{playerIsWhite ? "You are White" : "You are Black"}</Text>
+            <Ionicons
+              name={mode === "ai" ? "hardware-chip-outline" : "people-outline"}
+              size={11}
+              color={theme.accent}
+            />
+            <Text style={styles.headerModeText}>
+              {mode === "ai"
+                ? playerIsWhite ? "You are White" : "You are Black"
+                : mode === "friends-offline"
+                  ? "2 players"
+                  : playerIsWhite ? "Playing White" : "Playing Black"}
+            </Text>
           </View>
         </View>
         <TouchableOpacity onPress={startNewGame} style={styles.menuButton}>
@@ -344,12 +660,14 @@ export default function ChessGame({
             ? "Still your turn — take your time"
             : status === "playing"
               ? thinking
-                ? "AI thinking…"
+                ? mode === "ai"
+                  ? "AI thinking…"
+                  : "Waiting for friend…"
                 : `${chess.turn() === "w" ? "White" : "Black"}'s turn`
               : status === "won"
-                ? "You win!"
+                ? mode === "ai" ? "You win!" : "White wins!"
                 : status === "lost"
-                  ? "AI wins"
+                  ? mode === "ai" ? "AI wins" : "Black wins"
                   : "Draw"}
         </Text>
       </View>
@@ -373,7 +691,7 @@ export default function ChessGame({
             chess={chess}
             boardSize={boardSize}
             playerSide={playerSide}
-            boardOrientation={playerIsWhite ? "white" : "black"}
+            boardOrientation={boardPlayerIsWhite ? "white" : "black"}
             gestureEnabled={Platform.OS === "web"}
             onMove={handleBoardMove}
             highlightedSquares={hintSquares ? [
@@ -386,7 +704,7 @@ export default function ChessGame({
               {Array.from({ length: 8 }, (_, row) => (
                 <View key={row} style={styles.nativeBoardRow}>
                   {Array.from({ length: 8 }, (_, column) => {
-                    const square = getBoardSquare(row, column, !playerIsWhite);
+                    const square = getBoardSquare(row, column, !boardPlayerIsWhite);
                     const isSelected = square === nativeSelectedSquare;
                     const isLegalTarget = nativeLegalTargets.includes(square);
                     return (
@@ -424,7 +742,13 @@ export default function ChessGame({
         <Modal visible transparent animationType="fade">
           <View style={[styles.resultOverlay, { backgroundColor: theme.overlay }]}>
             <Ionicons name={status === "won" ? "trophy" : status === "lost" ? "sad-outline" : "remove-circle-outline"} size={54} color={status === "won" ? theme.gold : theme.danger} />
-            <Text style={styles.resultTitle}>{status === "won" ? "You win!" : status === "lost" ? "AI wins" : "Draw"}</Text>
+            <Text style={styles.resultTitle}>
+              {status === "won"
+                ? mode === "ai" ? "You win!" : "White wins!"
+                : status === "lost"
+                  ? mode === "ai" ? "AI wins" : "Black wins"
+                  : "Draw"}
+            </Text>
             <TouchableOpacity onPress={startNewGame} style={[styles.primaryBtn, { backgroundColor: theme.accent }]}>
               <Text style={styles.primaryBtnText}>New Game</Text>
             </TouchableOpacity>
@@ -468,10 +792,77 @@ function createStyles(theme: ThemeColors) {
     resultTitle: { fontSize: 26, fontWeight: "800", color: theme.text, marginTop: 8 },
     primaryBtn: { marginTop: 14, borderRadius: 14, paddingHorizontal: 28, paddingVertical: 14, minWidth: 180, alignItems: "center" },
     primaryBtnText: { color: "#FFFFFF", fontSize: 15, fontWeight: "700" },
+    modeMenu: { flex: 1, justifyContent: "center", gap: 12, paddingHorizontal: 20 },
+    modeMenuTitle: { fontSize: 24, fontWeight: "800", color: theme.text, textAlign: "center", marginBottom: 12 },
+    modeCard: {
+      flexDirection: "row",
+      alignItems: "center",
+      gap: 14,
+      borderRadius: 16,
+      borderWidth: 1,
+      borderColor: theme.border,
+      backgroundColor: theme.surface,
+      padding: 16,
+    },
+    modeCardText: { flex: 1 },
+    modeCardTitle: { fontSize: 16, fontWeight: "800", color: theme.text },
+    modeCardSubtitle: { fontSize: 12, color: theme.secondaryText, marginTop: 3 },
+    friendSheet: {
+      marginTop: "auto",
+      maxHeight: "70%",
+      borderTopLeftRadius: 24,
+      borderTopRightRadius: 24,
+      borderWidth: 1,
+      borderColor: theme.border,
+      paddingHorizontal: 20,
+      paddingBottom: 24,
+    },
+    friendSheetHandle: {
+      alignSelf: "center",
+      width: 44,
+      height: 4,
+      borderRadius: 2,
+      backgroundColor: theme.border,
+      marginTop: 10,
+      marginBottom: 14,
+    },
+    friendSheetTitle: { fontSize: 20, fontWeight: "800", color: theme.text, textAlign: "center", marginBottom: 12 },
+    friendSheetEmpty: { fontSize: 13, color: theme.secondaryText, textAlign: "center", paddingVertical: 20 },
+    friendRow: {
+      flexDirection: "row",
+      alignItems: "center",
+      gap: 12,
+      borderRadius: 14,
+      backgroundColor: theme.surface,
+      borderWidth: 1,
+      borderColor: theme.border,
+      padding: 12,
+      marginBottom: 8,
+    },
+    friendAvatar: {
+      width: 42,
+      height: 42,
+      borderRadius: 21,
+      alignItems: "center",
+      justifyContent: "center",
+      backgroundColor: theme.accent,
+    },
+    friendAvatarText: { color: "#FFFFFF", fontSize: 18, fontWeight: "800" },
+    friendName: { fontSize: 15, fontWeight: "800", color: theme.text },
+    friendStatus: { fontSize: 11, color: theme.accent, marginTop: 2 },
     tossContainer: { flex: 1, alignItems: "center", justifyContent: "center" },
     tossTitle: { fontSize: 28, fontWeight: "800", color: theme.text },
     tossSubtitle: { fontSize: 14, color: theme.secondaryText, marginTop: 8, marginBottom: 40 },
-    coin: { width: 120, height: 120, borderRadius: 60, backgroundColor: theme.premiumBg, alignItems: "center", justifyContent: "center", borderWidth: 4, borderColor: theme.premium },
+    coin: {
+      width: 120,
+      height: 120,
+      borderRadius: 60,
+      backgroundColor: theme.premiumBg,
+      alignItems: "center",
+      justifyContent: "center",
+      borderWidth: 4,
+      borderColor: theme.premium,
+    },
     coinText: { fontSize: 48 },
     tossStatus: { fontSize: 16, color: theme.text, marginTop: 30 },
   });

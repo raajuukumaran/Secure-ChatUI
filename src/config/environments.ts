@@ -1,5 +1,5 @@
 
-const defaultSocketUrl = "https://secure-chat-backend-2-vidj.onrender.com";
+const defaultSocketUrl = "https://secure-chat-backend-088l.onrender.com";
 
 export const ENV = {
   SOCKET_URL: process.env.EXPO_PUBLIC_SOCKET_URL?.trim() || defaultSocketUrl,

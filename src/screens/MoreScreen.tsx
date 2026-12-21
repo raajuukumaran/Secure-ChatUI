@@ -1,5 +1,7 @@
 import React, { useEffect, useMemo, useState } from "react";
 import {
+  ActivityIndicator,
+  Modal,
   ScrollView,
   StyleSheet,
   TouchableOpacity,
@@ -9,10 +11,16 @@ import {
 import { ScaledText as Text } from "../components/ScaledText";
 import { SafeAreaView } from "react-native-safe-area-context";
 import { Ionicons } from "@expo/vector-icons";
+import type { Socket } from "socket.io-client";
 
 import { useTheme } from "../context/ThemeContext";
 import ConfirmationDialog from "../components/ConfirmationDialog";
-import { getAppCatalog, type AppCatalogGroup } from "../services/service";
+import {
+  getAppCatalog,
+  getGameLeaderboard,
+  type AppCatalogGroup,
+  type GameLeaderboardEntry,
+} from "../services/service";
 
 export type AppKey =
   | "snake"
@@ -35,6 +43,7 @@ export type AppKey =
 type Props = {
   onBack: () => void;
   onOpenApp: (key: AppKey) => void;
+  socket?: Socket;
   isAdmin: boolean;
   onOpenAdmin: () => void;
   onSignOut: () => void;
@@ -101,6 +110,7 @@ type ThemeColors = typeof themes.light;
 export default function MoreScreen({
   onBack,
   onOpenApp,
+  socket,
   isAdmin,
   onOpenAdmin,
   onSignOut,
@@ -114,12 +124,25 @@ export default function MoreScreen({
   const [catalogLoading, setCatalogLoading] = useState(true);
   const [catalogError, setCatalogError] = useState("");
   const [catalogRetry, setCatalogRetry] = useState(0);
+  const [leaderboardOpen, setLeaderboardOpen] = useState(false);
+  const [leaderboardGame, setLeaderboardGame] = useState("snake");
+  const [leaderboardEntries, setLeaderboardEntries] = useState<GameLeaderboardEntry[]>([]);
+  const [leaderboardLoading, setLeaderboardLoading] = useState(false);
   const systemColorScheme = useColorScheme();
   const { appTheme } = useTheme();
   const isDark =
     appTheme === "system" ? systemColorScheme === "dark" : appTheme === "dark";
   const theme: ThemeColors = isDark ? themes.dark : themes.light;
   const styles = useMemo(() => createStyles(theme), [theme]);
+
+  const loadLeaderboard = async (gameKey: string) => {
+    if (!socket) return;
+    setLeaderboardGame(gameKey);
+    setLeaderboardLoading(true);
+    const result = await getGameLeaderboard(socket, gameKey);
+    setLeaderboardLoading(false);
+    if (result.ok) setLeaderboardEntries(result.entries);
+  };
 
   useEffect(() => {
     let active = true;
@@ -164,6 +187,23 @@ export default function MoreScreen({
         contentContainerStyle={styles.content}
         showsVerticalScrollIndicator={false}
       >
+        <TouchableOpacity
+          style={styles.leaderboardButton}
+          onPress={() => {
+            setLeaderboardOpen(true);
+            void loadLeaderboard(leaderboardGame);
+          }}
+        >
+          <View style={styles.groupIconWrap}>
+            <Ionicons name="trophy-outline" size={20} color={theme.accent} />
+          </View>
+          <View style={{ flex: 1 }}>
+            <Text style={styles.groupTitle}>Game Leaderboards</Text>
+            <Text style={styles.tileSubtitle}>View scores from all users</Text>
+          </View>
+          <Ionicons name="chevron-forward" size={18} color={theme.secondaryText} />
+        </TouchableOpacity>
+
         {catalogLoading ? (
           <View style={styles.catalogState}>
             <Text style={styles.catalogStateText}>Loading app groups…</Text>
@@ -322,6 +362,83 @@ export default function MoreScreen({
           More apps are added every week. Tap any Pro tile to upgrade.
         </Text>
       </ScrollView>
+      <Modal
+        visible={leaderboardOpen}
+        transparent
+        animationType="slide"
+        onRequestClose={() => setLeaderboardOpen(false)}
+      >
+        <View style={styles.leaderboardOverlay}>
+          <View style={[styles.leaderboardCard, { backgroundColor: theme.background }]}>
+            <View style={styles.sheetHandle} />
+            <Text style={styles.leaderboardTitle}>Game Leaderboards</Text>
+            <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={styles.gameTabs}>
+              {[
+                ["snake", "Snake"],
+                ["tictactoe", "Tic-Tac-Toe"],
+                ["2048", "2048"],
+                ["memory", "Memory"],
+                ["chess", "Chess"],
+                ["carrom", "Carrom"],
+                ["car-race", "Car Racing"],
+              ].map(([key, label]) => (
+                <TouchableOpacity
+                  key={key}
+                  style={[
+                    styles.gameTab,
+                    leaderboardGame === key && {
+                      backgroundColor: theme.accent,
+                      borderColor: theme.accent,
+                    },
+                  ]}
+                  onPress={() => void loadLeaderboard(key)}
+                >
+                  <Text
+                    style={[
+                      styles.gameTabText,
+                      { color: leaderboardGame === key ? "#FFFFFF" : theme.text },
+                    ]}
+                  >
+                    {label}
+                  </Text>
+                </TouchableOpacity>
+              ))}
+            </ScrollView>
+            {leaderboardLoading ? (
+              <View style={styles.leaderboardLoading}>
+                <ActivityIndicator color={theme.accent} />
+              </View>
+            ) : (
+              <ScrollView style={styles.leaderboardList}>
+                {leaderboardEntries.map((entry, index) => (
+                  <View key={entry.userId} style={styles.leaderboardRow}>
+                    <Text style={[styles.rankText, { color: index < 3 ? theme.premium : theme.secondaryText }]}>
+                      #{index + 1}
+                    </Text>
+                    <View style={styles.leaderboardAvatar}>
+                      <Text style={styles.leaderboardAvatarText}>{entry.name.charAt(0).toUpperCase()}</Text>
+                    </View>
+                    <View style={{ flex: 1 }}>
+                      <Text style={styles.leaderboardName}>{entry.name}</Text>
+                      <Text style={styles.leaderboardMeta}>{entry.wins} wins</Text>
+                    </View>
+                    <Text style={styles.leaderboardScore}>{entry.score}</Text>
+                  </View>
+                ))}
+                {leaderboardEntries.length === 0 && (
+                  <Text style={styles.leaderboardEmpty}>No scores recorded yet.</Text>
+                )}
+              </ScrollView>
+            )}
+            <TouchableOpacity
+              style={[styles.retryButton, { marginTop: 12 }]}
+              onPress={() => setLeaderboardOpen(false)}
+            >
+              <Text style={styles.retryText}>Close</Text>
+            </TouchableOpacity>
+          </View>
+        </View>
+      </Modal>
       <ConfirmationDialog
         visible={dialog !== null}
         title={dialog === "deleteAccount" ? "Delete account?" : "Sign out?"}
@@ -365,6 +482,81 @@ function createStyles(theme: ThemeColors) {
     backButton: { padding: 8, marginLeft: -8 },
     headerTitle: { fontSize: 17, fontWeight: "700", color: theme.text },
     content: { padding: 16, paddingBottom: 40 },
+    leaderboardButton: {
+      flexDirection: "row",
+      alignItems: "center",
+      gap: 12,
+      borderRadius: 16,
+      borderWidth: 1,
+      borderColor: theme.border,
+      backgroundColor: theme.surface,
+      padding: 14,
+      marginBottom: 14,
+    },
+    leaderboardOverlay: {
+      flex: 1,
+      justifyContent: "flex-end",
+      backgroundColor: "rgba(0,0,0,0.45)",
+    },
+    leaderboardCard: {
+      maxHeight: "78%",
+      borderTopLeftRadius: 24,
+      borderTopRightRadius: 24,
+      borderWidth: 1,
+      borderColor: theme.border,
+      paddingHorizontal: 16,
+      paddingTop: 10,
+      paddingBottom: 24,
+    },
+    sheetHandle: {
+      alignSelf: "center",
+      width: 44,
+      height: 4,
+      borderRadius: 2,
+      backgroundColor: theme.border,
+      marginBottom: 10,
+    },
+    leaderboardTitle: {
+      fontSize: 20,
+      fontWeight: "800",
+      color: theme.text,
+      textAlign: "center",
+      marginBottom: 12,
+    },
+    gameTabs: { gap: 8, paddingBottom: 10 },
+    gameTab: {
+      borderRadius: 999,
+      borderWidth: 1,
+      borderColor: theme.border,
+      backgroundColor: theme.surface,
+      paddingHorizontal: 14,
+      paddingVertical: 8,
+    },
+    gameTabText: { fontSize: 12, fontWeight: "700" },
+    leaderboardLoading: { height: 180, alignItems: "center", justifyContent: "center" },
+    leaderboardList: { maxHeight: 360 },
+    leaderboardRow: {
+      flexDirection: "row",
+      alignItems: "center",
+      gap: 10,
+      borderBottomWidth: StyleSheet.hairlineWidth,
+      borderBottomColor: theme.border,
+      paddingVertical: 10,
+    },
+    rankText: { width: 38, fontSize: 13, fontWeight: "800" },
+    leaderboardAvatar: {
+      width: 38,
+      height: 38,
+      borderRadius: 19,
+      alignItems: "center",
+      justifyContent: "center",
+      backgroundColor: theme.accent,
+    },
+    leaderboardAvatarText: { color: "#FFFFFF", fontSize: 15, fontWeight: "800" },
+    leaderboardName: { fontSize: 14, fontWeight: "800", color: theme.text },
+    leaderboardMeta: { fontSize: 11, color: theme.secondaryText, marginTop: 2 },
+    leaderboardScore: { minWidth: 54, textAlign: "right", fontSize: 16, fontWeight: "800", color: theme.accent },
+    leaderboardEmpty: { textAlign: "center", color: theme.secondaryText, paddingVertical: 30 },
     catalogState: {
       alignItems: "center",
       justifyContent: "center",
