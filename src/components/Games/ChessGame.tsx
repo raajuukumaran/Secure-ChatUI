@@ -1,6 +1,6 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
-  ActivityIndicator, Animated, Easing, Modal, Pressable, StatusBar, StyleSheet,
+  ActivityIndicator, Alert, Animated, Easing, Modal, Pressable, StatusBar, StyleSheet,
   Text, TouchableOpacity, View, useColorScheme, useWindowDimensions,
   Platform,
 } from "react-native";
@@ -22,6 +22,13 @@ type Props = {
   socket?: Socket;
   currentUser?: User;
   users?: User[];
+  connected?: boolean;
+  incomingInvite?: { from: string; fromName: string } | null;
+  pendingInviteAction?: "accept" | "decline" | null;
+  onInviteActionHandled?: () => void;
+  onRespondToInvite?: (from: string, accept: boolean) => void;
+  onClearInvite?: () => void;
+  onRegisterBackHandler?: (handler: (() => void) | null) => void;
 };
 type Difficulty = 1 | 2 | 3 | 4 | 5;
 type GamePhase = "menu" | "toss" | "playing";
@@ -29,6 +36,9 @@ type GameMode = "friends-online" | "ai" | "friends-offline";
 
 const AI_DELAY_MS = 400;
 const HINT_DURATION_MS = 4000;
+const TURN_TIMEOUT_SECONDS = 30;
+const EXTRA_TIME_SECONDS = 10;
+const INITIAL_FEN = "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1";
 
 const themes = {
   light: {
@@ -122,6 +132,13 @@ export default function ChessGame({
   socket,
   currentUser,
   users = [],
+  connected = false,
+  incomingInvite = null,
+  pendingInviteAction = null,
+  onInviteActionHandled,
+  onRespondToInvite,
+  onClearInvite,
+  onRegisterBackHandler,
 }: Props) {
   const systemColorScheme = useColorScheme();
   const { width: screenWidth, height: screenHeight } = useWindowDimensions();
@@ -142,18 +159,36 @@ export default function ChessGame({
   const [playerIsWhite, setPlayerIsWhite] = useState(true);
   const [onlineGameId, setOnlineGameId] = useState<string | null>(null);
   const [friendPickerOpen, setFriendPickerOpen] = useState(false);
-  const [incomingInvite, setIncomingInvite] = useState<{ from: string; fromName: string } | null>(null);
   const [pendingInviteName, setPendingInviteName] = useState<string | null>(null);
   const [fen, setFen] = useState(chess.fen());
   const [thinking, setThinking] = useState(false);
   const [status, setStatus] = useState<"playing" | "won" | "lost" | "draw">("playing");
-  const [showTurnWaitIndicator, setShowTurnWaitIndicator] = useState(false);
+  const [turnSeconds, setTurnSeconds] = useState(TURN_TIMEOUT_SECONDS);
+  const [hasExtendedTurn, setHasExtendedTurn] = useState(false);
+  const [isAutoMoving, setIsAutoMoving] = useState(false);
+  const [opponentQuit, setOpponentQuit] = useState(false);
   const [hint, setHint] = useState<string | null>(null);
   const [hintSquares, setHintSquares] = useState<{ from: string; to: string } | null>(null);
   const [nativeSelectedSquare, setNativeSelectedSquare] = useState<string | null>(null);
   const hintTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const suppressLocalMoveRef = useRef(false);
   const completionRecordedRef = useRef(false);
+  const autoMoveTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const timedMoveAttemptedRef = useRef(false);
+  const playerColor = playerIsWhite ? "w" : "b";
+  const isPlayerTurn =
+    mode === "friends-offline" || chess.turn() === playerColor;
+
+  const resetTurnClock = useCallback(() => {
+    if (autoMoveTimerRef.current) {
+      clearTimeout(autoMoveTimerRef.current);
+      autoMoveTimerRef.current = null;
+    }
+    timedMoveAttemptedRef.current = false;
+    setTurnSeconds(TURN_TIMEOUT_SECONDS);
+    setHasExtendedTurn(false);
+    setIsAutoMoving(false);
+  }, []);
 
   const clearHint = useCallback(() => {
     if (hintTimerRef.current) { clearTimeout(hintTimerRef.current); hintTimerRef.current = null; }
@@ -162,13 +197,6 @@ export default function ChessGame({
 
   useEffect(() => {
     if (!socket) return;
-
-    const onInvite = (payload: { from: string; fromName?: string }) => {
-      setIncomingInvite({
-        from: payload.from,
-        fromName: payload.fromName ?? "A friend",
-      });
-    };
     const onInviteRejected = () => {
       setPendingInviteName(null);
     };
@@ -176,17 +204,20 @@ export default function ChessGame({
       gameId: string;
       whiteId: string;
       blackId: string;
+      fen?: string;
     }) => {
-      chess.load("rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1");
+      chess.load(payload.fen ?? INITIAL_FEN);
       setMode("friends-online");
       setOnlineGameId(payload.gameId);
       setPlayerIsWhite(payload.whiteId === currentUser?.id);
       setFen(chess.fen());
       setStatus("playing");
       setThinking(payload.whiteId !== currentUser?.id);
+      setOpponentQuit(false);
       setPendingInviteName(null);
       setFriendPickerOpen(false);
-      setIncomingInvite(null);
+      resetTurnClock();
+      onClearInvite?.();
       setPhase("playing");
     };
     const onMove = (payload: { from: string; to: string; promotion?: string }) => {
@@ -201,39 +232,81 @@ export default function ChessGame({
         suppressLocalMoveRef.current = false;
       }, 100);
     };
-    const onEnded = () => {
+    const onEnded = (payload?: { reason?: string }) => {
       setOnlineGameId(null);
-      setStatus("draw");
       setThinking(false);
+      if (payload?.reason === "opponent_quit") {
+        setStatus("draw");
+        setOpponentQuit(true);
+      }
     };
 
-    socket.on("chess:invite", onInvite);
     socket.on("chess:invite-rejected", onInviteRejected);
     socket.on("chess:started", onStarted);
     socket.on("chess:move", onMove);
     socket.on("chess:ended", onEnded);
     return () => {
-      socket.off("chess:invite", onInvite);
       socket.off("chess:invite-rejected", onInviteRejected);
       socket.off("chess:started", onStarted);
       socket.off("chess:move", onMove);
       socket.off("chess:ended", onEnded);
     };
-  }, [socket, currentUser?.id, chess]);
+  }, [socket, currentUser?.id, chess, onClearInvite, resetTurnClock]);
+
+  useEffect(() => {
+    if (!connected || !socket?.connected || phase !== "menu") return;
+    socket.emit(
+      "chess:reconnect",
+      {},
+      (result: {
+        ok: boolean;
+        gameId?: string;
+        whiteId?: string;
+        blackId?: string;
+        turn?: "w" | "b";
+        fen?: string;
+      }) => {
+        if (
+          !result.ok ||
+          !result.gameId ||
+          !result.whiteId ||
+          !result.blackId ||
+          !result.fen
+        ) {
+          return;
+        }
+
+        chess.load(result.fen);
+        setMode("friends-online");
+        setOnlineGameId(result.gameId);
+        setPlayerIsWhite(result.whiteId === currentUser?.id);
+        setFen(chess.fen());
+        setStatus("playing");
+        setThinking(result.turn !== (result.whiteId === currentUser?.id ? "w" : "b"));
+        setOpponentQuit(false);
+        resetTurnClock();
+        setPhase("playing");
+      },
+    );
+  }, [connected, currentUser?.id, phase, resetTurnClock, socket, chess]);
 
   const startNewGame = useCallback(() => {
     // 重置 chess 实例：通过加载初始 FEN 来重置内部状态
+    if (onlineGameId && socket?.connected) {
+      socket.emit("chess:end", { gameId: onlineGameId });
+    }
     completionRecordedRef.current = false;
-    chess.load("rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1");
+    chess.load(INITIAL_FEN);
     setFen(chess.fen());
     setStatus("playing");
     setThinking(false);
-    setShowTurnWaitIndicator(false);
+    setOpponentQuit(false);
+    resetTurnClock();
     setNativeSelectedSquare(null);
     clearHint();
     setOnlineGameId(null);
     setPhase(mode === "friends-online" ? "menu" : "toss");
-  }, [chess, clearHint, mode]);
+  }, [chess, clearHint, mode, onlineGameId, resetTurnClock, socket]);
 
   useEffect(() => {
     if (
@@ -254,14 +327,71 @@ export default function ChessGame({
     });
   }, [chess, onGameComplete, phase, playerIsWhite, status]);
 
-  useEffect(() => {
-    if (phase !== "playing" || status !== "playing") return;
-    const playerTurn = chess.turn() === (playerIsWhite ? "w" : "b");
-    if (!playerTurn) return;
+  const makeTimedOutMove = useCallback(() => {
+    if (timedMoveAttemptedRef.current) return;
+    timedMoveAttemptedRef.current = true;
+    setIsAutoMoving(true);
+    setThinking(true);
+    autoMoveTimerRef.current = setTimeout(() => {
+      autoMoveTimerRef.current = null;
+      try {
+        const engine = new ChessEngine(chess.fen());
+        const result = engine.ai({ level: 3 });
+        const moveObj = result.move as Record<string, string>;
+        const from = Object.keys(moveObj)[0];
+        const to = from ? moveObj[from] : undefined;
+        if (!from || !to) throw new Error("AI returned no legal move.");
 
-    const timer = setTimeout(() => setShowTurnWaitIndicator(true), 30_000);
+        const board = boardRef.current;
+        if (!board) throw new Error("Chessboard is not ready.");
+        board.animateMove(from.toLowerCase(), to.toLowerCase(), "q");
+      } catch (error) {
+        setIsAutoMoving(false);
+        setThinking(false);
+        Alert.alert(
+          "Automatic move failed",
+          error instanceof Error ? error.message : "Please make a move manually.",
+        );
+      }
+    }, AI_DELAY_MS);
+  }, [chess]);
+
+  useEffect(() => {
+    if (phase !== "playing" || status !== "playing" || !isPlayerTurn) return;
+
+    const timer = setInterval(() => {
+      setTurnSeconds((remaining) => {
+        if (remaining <= 1) {
+          clearInterval(timer);
+          return 0;
+        }
+        return remaining - 1;
+      });
+    }, 1000);
+    return () => clearInterval(timer);
+  }, [fen, isPlayerTurn, phase, status]);
+
+  useEffect(() => {
+    if (
+      phase !== "playing" ||
+      status !== "playing" ||
+      !isPlayerTurn ||
+      turnSeconds !== 0 ||
+      timedMoveAttemptedRef.current
+    ) {
+      return;
+    }
+
+    const timer = setTimeout(makeTimedOutMove, 0);
     return () => clearTimeout(timer);
-  }, [phase, status, playerIsWhite, chess, fen]);
+  }, [isPlayerTurn, makeTimedOutMove, phase, status, turnSeconds]);
+
+  useEffect(
+    () => () => {
+      if (autoMoveTimerRef.current) clearTimeout(autoMoveTimerRef.current);
+    },
+    [],
+  );
 
   // AI 走棋逻辑
   useEffect(() => {
@@ -296,6 +426,11 @@ export default function ChessGame({
   useEffect(() => {
     if (phase !== "playing") return;
     if (chess.gameOver()) {
+      if (mode === "friends-online" && onlineGameId && socket?.connected) {
+        socket.emit("chess:end", { gameId: onlineGameId, reason: "completed" }, () => {
+          setOnlineGameId(null);
+        });
+      }
       if (chess.inCheckmate()) {
         const loserIsWhite = chess.turn() === "w";
         const playerIsLoser = (loserIsWhite && playerIsWhite) || (!loserIsWhite && !playerIsWhite);
@@ -304,18 +439,18 @@ export default function ChessGame({
         setStatus("draw");
       }
     }
-  }, [fen, phase, playerIsWhite, chess]);
+  }, [fen, phase, playerIsWhite, chess, mode, onlineGameId, socket]);
 
   // 处理用户拖拽
   const handleBoardMove = useCallback((move: Move) => {
     if (phase !== "playing" || status !== "playing") return;
+    resetTurnClock();
     if (suppressLocalMoveRef.current) {
       setFen(chess.fen());
       setThinking(false);
       return;
     }
 
-    setShowTurnWaitIndicator(false);
     setNativeSelectedSquare(null);
     setFen(chess.fen());
     if (mode === "ai") {
@@ -334,13 +469,23 @@ export default function ChessGame({
         from: move.from,
         to: move.to,
         promotion: move.promotion,
+        fen: chess.fen(),
       });
       setThinking(true);
       clearHint();
     }
-  }, [phase, status, mode, playerIsWhite, chess, clearHint, onlineGameId, socket]);
+  }, [
+    phase,
+    status,
+    mode,
+    playerIsWhite,
+    chess,
+    clearHint,
+    onlineGameId,
+    resetTurnClock,
+    socket,
+  ]);
 
-  const playerColor = playerIsWhite ? "w" : "b";
   const nativeLegalTargets = useMemo(
     () =>
       nativeSelectedSquare
@@ -431,6 +576,8 @@ export default function ChessGame({
     setMode(nextMode);
     chess.load("rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1");
     setFen(chess.fen());
+    setOpponentQuit(false);
+    resetTurnClock();
     if (nextMode === "friends-online") {
       setFriendPickerOpen(true);
       setPhase("menu");
@@ -439,6 +586,69 @@ export default function ChessGame({
       setPhase("toss");
     }
   };
+
+  const requestBack = useCallback(() => {
+    if (phase !== "playing") {
+      onBack();
+      return;
+    }
+
+    if (mode === "friends-online" && onlineGameId) {
+      Alert.alert(
+        "Chess match in progress",
+        "You can leave and resume this match later, or quit and notify your opponent.",
+        [
+          { text: "Stay", style: "cancel" },
+          { text: "Leave and resume", onPress: onBack },
+          {
+            text: "Quit match",
+            style: "destructive",
+            onPress: () => {
+              if (!socket?.connected) {
+                Alert.alert(
+                  "Can't quit yet",
+                  "Reconnect to the server before quitting this match.",
+                );
+                return;
+              }
+              socket.emit(
+                "chess:end",
+                { gameId: onlineGameId },
+                (result: { ok: boolean; error?: string }) => {
+                  if (!result.ok) {
+                    Alert.alert(
+                      "Could not quit match",
+                      result.error ?? "Please try again.",
+                    );
+                    return;
+                  }
+                  onBack();
+                },
+              );
+            },
+          },
+        ],
+      );
+      return;
+    }
+
+    Alert.alert("Leave Chess?", "Do you want to leave this game?", [
+      { text: "Stay", style: "cancel" },
+      { text: "Quit", style: "destructive", onPress: onBack },
+    ]);
+  }, [mode, onBack, onlineGameId, phase, socket]);
+
+  useEffect(() => {
+    onRegisterBackHandler?.(requestBack);
+    return () => onRegisterBackHandler?.(null);
+  }, [onRegisterBackHandler, requestBack]);
+
+  const addExtraTime = useCallback(() => {
+    if (!isPlayerTurn || hasExtendedTurn || isAutoMoving) return;
+    setHasExtendedTurn(true);
+    setTurnSeconds((remaining) => remaining + EXTRA_TIME_SECONDS);
+    timedMoveAttemptedRef.current = false;
+  }, [hasExtendedTurn, isAutoMoving, isPlayerTurn]);
 
   const sendFriendInvite = (friend: User) => {
     if (!socket) return;
@@ -449,34 +659,43 @@ export default function ChessGame({
       (result: { ok: boolean; error?: string }) => {
         if (!result.ok) {
           setPendingInviteName(null);
+          Alert.alert("Chess invite not sent", result.error ?? "Please try again.");
         }
       },
     );
   };
 
-  const respondToInvite = (accept: boolean) => {
-    if (!incomingInvite || !socket) return;
-    socket.emit(
-      "chess:respond",
-      { from: incomingInvite.from, accept },
-      (result: { ok: boolean; error?: string }) => {
-        if (!result.ok) setIncomingInvite(null);
-      },
-    );
-    if (!accept) setIncomingInvite(null);
-  };
+  const respondToInvite = useCallback(
+    (accept: boolean) => {
+      if (!incomingInvite || !connected) return;
+      onRespondToInvite?.(incomingInvite.from, accept);
+      if (!accept) onClearInvite?.();
+    },
+    [connected, incomingInvite, onClearInvite, onRespondToInvite],
+  );
+
+  useEffect(() => {
+    if (!pendingInviteAction || !incomingInvite || !connected) return;
+    respondToInvite(pendingInviteAction === "accept");
+    onInviteActionHandled?.();
+  }, [
+    connected,
+    incomingInvite,
+    onInviteActionHandled,
+    pendingInviteAction,
+    respondToInvite,
+  ]);
 
   if (phase === "menu") {
-    const onlineFriends = users.filter(
+    const friends = users.filter(
       (friend) =>
-        friend.id !== currentUser?.id &&
-        friend.online === true,
+        friend.id !== currentUser?.id,
     );
     return (
       <SafeAreaView style={styles.safe} edges={["top", "left", "right", "bottom"]}>
         <StatusBar barStyle={isDark ? "light-content" : "dark-content"} />
         <View style={styles.header}>
-          <TouchableOpacity onPress={onBack} style={styles.backButton}>
+          <TouchableOpacity onPress={requestBack} style={styles.backButton}>
             <Ionicons name="arrow-back" size={24} color={theme.text} />
           </TouchableOpacity>
           <View style={styles.headerCenter}>
@@ -545,23 +764,25 @@ export default function ChessGame({
         <Modal visible={friendPickerOpen} transparent animationType="slide" onRequestClose={() => setFriendPickerOpen(false)}>
           <View style={[styles.friendSheet, { backgroundColor: theme.overlay }]}>
             <View style={styles.friendSheetHandle} />
-            <Text style={styles.friendSheetTitle}>Choose an online friend</Text>
-            {onlineFriends.length === 0 ? (
-              <Text style={styles.friendSheetEmpty}>No friends are online right now.</Text>
+            <Text style={styles.friendSheetTitle}>Choose a friend</Text>
+            {friends.length === 0 ? (
+              <Text style={styles.friendSheetEmpty}>No friends are available.</Text>
             ) : (
-              onlineFriends.map((friend) => (
+              friends.map((friend) => (
                 <TouchableOpacity
                   key={friend.id}
                   style={styles.friendRow}
                   onPress={() => sendFriendInvite(friend)}
-                  disabled={pendingInviteName !== null}
+                  disabled={pendingInviteName !== null || !connected}
                 >
                   <View style={styles.friendAvatar}>
                     <Text style={styles.friendAvatarText}>{friend.name.charAt(0).toUpperCase()}</Text>
                   </View>
                   <View style={{ flex: 1 }}>
                     <Text style={styles.friendName}>{friend.name}</Text>
-                    <Text style={styles.friendStatus}>Online</Text>
+                    <Text style={styles.friendStatus}>
+                      {friend.online ? "Online" : "Invite by notification"}
+                    </Text>
                   </View>
                   {pendingInviteName === friend.name ? (
                     <ActivityIndicator size="small" color={theme.accent} />
@@ -594,7 +815,7 @@ export default function ChessGame({
       <SafeAreaView style={styles.safe} edges={["top", "left", "right", "bottom"]}>
         <StatusBar barStyle={isDark ? "light-content" : "dark-content"} />
         <View style={styles.header}>
-          <TouchableOpacity onPress={onBack} style={styles.backButton}>
+          <TouchableOpacity onPress={requestBack} style={styles.backButton}>
             <Ionicons name="arrow-back" size={24} color={theme.text} />
           </TouchableOpacity>
           <View style={styles.headerCenter}>
@@ -626,7 +847,7 @@ export default function ChessGame({
       <StatusBar barStyle={isDark ? "light-content" : "dark-content"} />
 
       <View style={styles.header}>
-        <TouchableOpacity onPress={onBack} style={styles.backButton}>
+        <TouchableOpacity onPress={requestBack} style={styles.backButton}>
           <Ionicons name="arrow-back" size={24} color={theme.text} />
         </TouchableOpacity>
         <View style={styles.headerCenter}>
@@ -652,24 +873,41 @@ export default function ChessGame({
       </View>
 
       <View style={styles.statusRow}>
-        {showTurnWaitIndicator && (
+        {(thinking || isAutoMoving) && (
           <ActivityIndicator size="small" color={theme.accent} />
         )}
         <Text style={styles.statusText}>
-          {showTurnWaitIndicator
-            ? "Still your turn — take your time"
-            : status === "playing"
-              ? thinking
+          {status === "playing"
+            ? isAutoMoving
+              ? "Time is up — AI is moving"
+              : thinking
                 ? mode === "ai"
                   ? "AI thinking…"
                   : "Waiting for friend…"
                 : `${chess.turn() === "w" ? "White" : "Black"}'s turn`
+            : opponentQuit
+              ? "Your opponent quit the match"
               : status === "won"
                 ? mode === "ai" ? "You win!" : "White wins!"
                 : status === "lost"
                   ? mode === "ai" ? "AI wins" : "Black wins"
                   : "Draw"}
         </Text>
+        {status === "playing" && isPlayerTurn && (
+          <>
+            <Text style={styles.turnTimer}>{turnSeconds}s</Text>
+            {!hasExtendedTurn && !isAutoMoving && (
+              <TouchableOpacity
+                onPress={addExtraTime}
+                style={styles.extraTimeButton}
+                accessibilityRole="button"
+                accessibilityLabel="Add 10 seconds to this turn"
+              >
+                <Text style={styles.extraTimeText}>+10s</Text>
+              </TouchableOpacity>
+            )}
+          </>
+        )}
       </View>
       {status === "playing" && (
         <Text style={styles.statusHint}>
@@ -747,7 +985,7 @@ export default function ChessGame({
                 ? mode === "ai" ? "You win!" : "White wins!"
                 : status === "lost"
                   ? mode === "ai" ? "AI wins" : "Black wins"
-                  : "Draw"}
+                  : opponentQuit ? "Your opponent quit the match" : "Draw"}
             </Text>
             <TouchableOpacity onPress={startNewGame} style={[styles.primaryBtn, { backgroundColor: theme.accent }]}>
               <Text style={styles.primaryBtnText}>New Game</Text>
@@ -770,8 +1008,11 @@ function createStyles(theme: ThemeColors) {
     headerModePill: { flexDirection: "row", alignItems: "center", gap: 4, paddingHorizontal: 8, paddingVertical: 3, borderRadius: 8, backgroundColor: theme.surfaceAlt },
     headerModeText: { fontSize: 10, fontWeight: "700", color: theme.accent, letterSpacing: 0.4 },
     menuButton: { width: 44, height: 44, alignItems: "center", justifyContent: "center" },
-    statusRow: { flexDirection: "row", justifyContent: "center", alignItems: "center", gap: 8, paddingHorizontal: 20, paddingTop: 10 },
-    statusText: { fontSize: 13, fontWeight: "700", color: theme.text },
+    statusRow: { flexDirection: "row", justifyContent: "center", alignItems: "center", gap: 8, paddingHorizontal: 12, paddingTop: 10 },
+    statusText: { flexShrink: 1, fontSize: 13, fontWeight: "700", color: theme.text },
+    turnTimer: { minWidth: 34, textAlign: "right", fontSize: 13, fontWeight: "800", color: theme.accent },
+    extraTimeButton: { minHeight: 32, justifyContent: "center", paddingHorizontal: 9, borderRadius: 9, backgroundColor: theme.surfaceAlt },
+    extraTimeText: { fontSize: 12, fontWeight: "800", color: theme.accent },
     statusHint: { fontSize: 11, color: theme.secondaryText, textAlign: "center", paddingHorizontal: 12, paddingTop: 4 },
     hintBanner: { flexDirection: "row", alignItems: "center", justifyContent: "center", gap: 6, marginHorizontal: 20, marginTop: 8, paddingVertical: 8, borderRadius: 10, backgroundColor: theme.hintBg },
     hintText: { fontSize: 12, fontWeight: "700" },

@@ -60,7 +60,7 @@
           "android": {
             "enableProguardInReleaseBuilds": false,
             "enableShrinkResourcesInReleaseBuilds": false,
-            "minSdkVersion": 26
+            "minSdkVersion": 28
           }
         }
       ],

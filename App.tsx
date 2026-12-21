@@ -112,10 +112,20 @@ import {
   updateStoredMessageStatus,
 } from "./src/services/storage";
 import {
+  addChessInviteNotificationResponseListener,
+  addTicTacToeInviteNotificationResponseListener,
   addMessageNotificationResponseListener,
+  clearChessInviteNotificationResponse,
+  clearTicTacToeInviteNotificationResponse,
+  getLastChessInviteNotificationResponse,
+  getLastTicTacToeInviteNotificationResponse,
   getMessageNotificationSenderId,
   registerPushToken,
+  showChessInviteNotification,
+  showTicTacToeInviteNotification,
   showMessageNotification,
+  type ChessInviteNotificationResponse,
+  type TicTacToeInviteNotificationResponse,
 } from "./src/services/notifications";
 import type { Message, User } from "./src/types/chat";
 import type { GameCompletion, GameCompletionDraft, PendingActivity } from "./src/types/history";
@@ -124,6 +134,11 @@ import TranslationScreen from "./src/components/Ai-tools/TranslationScreen";
 import VoiceNotesScreen from "./src/components/Ai-tools/VoiceNotesScreen";
 
 const USER_PHONE_KEY = "user_phone";
+
+type IncomingChessInvite = { from: string; fromName: string };
+type ChessInviteAction = "accept" | "decline";
+type IncomingTicTacToeInvite = { from: string; fromName: string };
+type TicTacToeInviteAction = "accept" | "decline";
 
 function createActivityId(): string {
   return `${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
@@ -333,6 +348,14 @@ function AppContent() {
   const [showMore, setShowMore] = useState(false);
   const [showAdmin, setShowAdmin] = useState(false);
   const [activeApp, setActiveApp] = useState<AppKey | null>(null);
+  const [incomingChessInvite, setIncomingChessInvite] =
+    useState<IncomingChessInvite | null>(null);
+  const [chessInviteAction, setChessInviteAction] =
+    useState<ChessInviteAction | null>(null);
+  const [incomingTicTacToeInvite, setIncomingTicTacToeInvite] =
+    useState<IncomingTicTacToeInvite | null>(null);
+  const [ticTacToeInviteAction, setTicTacToeInviteAction] =
+    useState<TicTacToeInviteAction | null>(null);
   const [isLocked, setIsLocked] = useState(false);
   const [biometricEnabled, setBiometricEnabled] = useState(false);
 
@@ -360,6 +383,139 @@ function AppContent() {
 
   const retryTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const pendingDeepLinkUserIdRef = useRef<string | null>(null);
+  const chessBackHandlerRef = useRef<(() => void) | null>(null);
+  const ticTacToeBackHandlerRef = useRef<(() => void) | null>(null);
+
+  const registerChessBackHandler = useCallback(
+    (handler: (() => void) | null) => {
+      chessBackHandlerRef.current = handler;
+    },
+    [],
+  );
+  const registerTicTacToeBackHandler = useCallback(
+    (handler: (() => void) | null) => {
+      ticTacToeBackHandlerRef.current = handler;
+    },
+    [],
+  );
+
+  const handleChessInviteNotificationResponse = useCallback(
+    (response: ChessInviteNotificationResponse) => {
+      setIncomingChessInvite({
+        from: response.from,
+        fromName: response.fromName,
+      });
+      setChessInviteAction(
+        response.action === "open" ? null : response.action,
+      );
+      setActiveApp("chess");
+      void clearChessInviteNotificationResponse().catch((error: unknown) =>
+        console.warn("Could not clear the handled chess invite notification:", error),
+      );
+    },
+    [],
+  );
+  const handleTicTacToeInviteNotificationResponse = useCallback(
+    (response: TicTacToeInviteNotificationResponse) => {
+      setIncomingTicTacToeInvite({
+        from: response.from,
+        fromName: response.fromName,
+      });
+      setTicTacToeInviteAction(
+        response.action === "open" ? null : response.action,
+      );
+      setActiveApp("tictactoe");
+      void clearTicTacToeInviteNotificationResponse().catch((error: unknown) =>
+        console.warn("Could not clear the handled Tic-Tac-Toe invite notification:", error),
+      );
+    },
+    [],
+  );
+  const clearIncomingChessInvite = useCallback(() => {
+    setIncomingChessInvite(null);
+    setChessInviteAction(null);
+  }, []);
+  const clearChessInviteAction = useCallback(
+    () => setChessInviteAction(null),
+    [],
+  );
+  const clearIncomingTicTacToeInvite = useCallback(() => {
+    setIncomingTicTacToeInvite(null);
+    setTicTacToeInviteAction(null);
+  }, []);
+  const clearTicTacToeInviteAction = useCallback(
+    () => setTicTacToeInviteAction(null),
+    [],
+  );
+  const respondToChessInvite = useCallback(
+    (from: string, accept: boolean) => {
+      if (!socket?.connected) return;
+      socket.emit(
+        "chess:respond",
+        { from, accept },
+        (result: { ok: boolean; error?: string }) => {
+          if (!result.ok) {
+            Alert.alert(
+              "Could not respond to chess invite",
+              result.error ?? "Please try again.",
+            );
+            clearIncomingChessInvite();
+          }
+        },
+      );
+      if (!accept) clearIncomingChessInvite();
+    },
+    [clearIncomingChessInvite, socket],
+  );
+  const respondToTicTacToeInvite = useCallback(
+    (from: string, accept: boolean) => {
+      if (!socket?.connected) return;
+      socket.emit(
+        "tictactoe:respond",
+        { from, accept },
+        (result: { ok: boolean; error?: string }) => {
+          if (!result.ok) {
+            Alert.alert(
+              "Could not respond to Tic-Tac-Toe invite",
+              result.error ?? "Please try again.",
+            );
+            clearIncomingTicTacToeInvite();
+          }
+        },
+      );
+      if (!accept) clearIncomingTicTacToeInvite();
+    },
+    [clearIncomingTicTacToeInvite, socket],
+  );
+
+  useEffect(() => {
+    if (Platform.OS === "web") return;
+    const subscription = addChessInviteNotificationResponseListener(
+      handleChessInviteNotificationResponse,
+    );
+    void getLastChessInviteNotificationResponse()
+      .then((response) => {
+        if (response) handleChessInviteNotificationResponse(response);
+      })
+      .catch((error: unknown) =>
+        console.warn("Could not read the launch chess invite notification:", error),
+      );
+    return () => subscription.remove();
+  }, [handleChessInviteNotificationResponse]);
+  useEffect(() => {
+    if (Platform.OS === "web") return;
+    const subscription = addTicTacToeInviteNotificationResponseListener(
+      handleTicTacToeInviteNotificationResponse,
+    );
+    void getLastTicTacToeInviteNotificationResponse()
+      .then((response) => {
+        if (response) handleTicTacToeInviteNotificationResponse(response);
+      })
+      .catch((error: unknown) =>
+        console.warn("Could not read the launch Tic-Tac-Toe invite notification:", error),
+      );
+    return () => subscription.remove();
+  }, [handleTicTacToeInviteNotificationResponse]);
 
   const profilePicRef = useRef<string | null>(profilePic);
   useEffect(() => {
@@ -625,6 +781,14 @@ function AppContent() {
       "hardwareBackPress",
       () => {
         if (activeApp) {
+          if (activeApp === "chess" && chessBackHandlerRef.current) {
+            chessBackHandlerRef.current();
+            return true;
+          }
+          if (activeApp === "tictactoe" && ticTacToeBackHandlerRef.current) {
+            ticTacToeBackHandlerRef.current();
+            return true;
+          }
           setActiveApp(null);
           return true;
         }
@@ -1002,6 +1166,70 @@ function AppContent() {
       client.on("connect", onConnect);
       client.on("disconnect", onDisconnect);
       client.on("connect_error", onConnectError);
+      const onChessInvite = (payload: {
+        from?: unknown;
+        fromName?: unknown;
+      }) => {
+        if (typeof payload?.from !== "string" || payload.from.trim() === "") {
+          console.warn("[chess invite] Ignored an invite with no sender ID.");
+          return;
+        }
+        const invite = {
+          from: payload.from,
+          fromName:
+            typeof payload.fromName === "string" && payload.fromName.trim()
+              ? payload.fromName
+              : "A friend",
+        };
+        setIncomingChessInvite(invite);
+        if (Platform.OS !== "web" && AppState.currentState === "active") {
+          void showChessInviteNotification(invite.fromName, invite.from).catch(
+            (notificationError: unknown) =>
+              console.warn(
+                "[chess invite] Could not show the invite notification:",
+                notificationError,
+              ),
+          );
+        }
+      };
+      const onChessStarted = () => {
+        setIncomingChessInvite(null);
+        setChessInviteAction(null);
+      };
+      const onTicTacToeInvite = (payload: {
+        from?: unknown;
+        fromName?: unknown;
+      }) => {
+        if (typeof payload?.from !== "string" || payload.from.trim() === "") {
+          console.warn("[Tic-Tac-Toe invite] Ignored an invite with no sender ID.");
+          return;
+        }
+        const invite = {
+          from: payload.from,
+          fromName:
+            typeof payload.fromName === "string" && payload.fromName.trim()
+              ? payload.fromName
+              : "A friend",
+        };
+        setIncomingTicTacToeInvite(invite);
+        if (Platform.OS !== "web" && AppState.currentState === "active") {
+          void showTicTacToeInviteNotification(invite.fromName, invite.from).catch(
+            (notificationError: unknown) =>
+              console.warn(
+                "[Tic-Tac-Toe invite] Could not show the invite notification:",
+                notificationError,
+              ),
+          );
+        }
+      };
+      const onTicTacToeStarted = () => {
+        setIncomingTicTacToeInvite(null);
+        setTicTacToeInviteAction(null);
+      };
+      client.on("chess:invite", onChessInvite);
+      client.on("chess:started", onChessStarted);
+      client.on("tictactoe:invite", onTicTacToeInvite);
+      client.on("tictactoe:started", onTicTacToeStarted);
       const onFeatureAccessUpdate = (payload: {
         featureKey?: unknown;
         enabled?: unknown;
@@ -1308,6 +1536,10 @@ function AppContent() {
         client.off("connect", onConnect);
         client.off("disconnect", onDisconnect);
         client.off("connect_error", onConnectError);
+        client.off("chess:invite", onChessInvite);
+        client.off("chess:started", onChessStarted);
+        client.off("tictactoe:invite", onTicTacToeInvite);
+        client.off("tictactoe:started", onTicTacToeStarted);
         client.off("user:feature-access:update", onFeatureAccessUpdate);
         client.off("user:pro-status:update", onProStatusUpdate);
         client.disconnect();
@@ -1856,6 +2088,13 @@ function AppContent() {
             socket={socket}
             currentUser={myUser ?? undefined}
             users={users}
+            connected={connected}
+            incomingInvite={incomingTicTacToeInvite}
+            pendingInviteAction={ticTacToeInviteAction}
+            onInviteActionHandled={clearTicTacToeInviteAction}
+            onRespondToInvite={respondToTicTacToeInvite}
+            onClearInvite={clearIncomingTicTacToeInvite}
+            onRegisterBackHandler={registerTicTacToeBackHandler}
             onGameComplete={trackGameCompletion}
             onUpgrade={(feature) =>
               Alert.alert(
@@ -1880,6 +2119,13 @@ function AppContent() {
             socket={socket}
             currentUser={myUser ?? undefined}
             users={users}
+            connected={connected}
+            incomingInvite={incomingChessInvite}
+            pendingInviteAction={chessInviteAction}
+            onInviteActionHandled={clearChessInviteAction}
+            onRespondToInvite={respondToChessInvite}
+            onClearInvite={clearIncomingChessInvite}
+            onRegisterBackHandler={registerChessBackHandler}
             onGameComplete={trackGameCompletion}
             onUpgrade={(feature) =>
               Alert.alert(

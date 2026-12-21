@@ -1,5 +1,6 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
+  ActivityIndicator,
   Alert,
   Animated,
   Easing,
@@ -29,6 +30,13 @@ type Props = {
   socket?: Socket;
   currentUser?: User;
   users?: User[];
+  connected?: boolean;
+  incomingInvite?: { from: string; fromName: string } | null;
+  pendingInviteAction?: "accept" | "decline" | null;
+  onInviteActionHandled?: () => void;
+  onRespondToInvite?: (from: string, accept: boolean) => void;
+  onClearInvite?: () => void;
+  onRegisterBackHandler?: (handler: (() => void) | null) => void;
 };
 
 type Cell = "X" | "O" | null;
@@ -312,6 +320,13 @@ export default function TicTacToeGame({
   socket,
   currentUser,
   users = [],
+  connected = false,
+  incomingInvite = null,
+  pendingInviteAction = null,
+  onInviteActionHandled,
+  onRespondToInvite,
+  onClearInvite,
+  onRegisterBackHandler,
 }: Props) {
   const systemColorScheme = useColorScheme();
   const { appTheme } = useTheme();
@@ -332,12 +347,14 @@ export default function TicTacToeGame({
   const [aiThinking, setAiThinking] = useState(false);
   const [menuOpen, setMenuOpen] = useState(false);
   const [friendPickerOpen, setFriendPickerOpen] = useState(false);
-  const [incomingInvite, setIncomingInvite] = useState<{ from: string; fromName: string } | null>(null);
   const [pendingInviteName, setPendingInviteName] = useState<string | null>(null);
   const [onlineGameId, setOnlineGameId] = useState<string | null>(null);
   const [onlineSymbol, setOnlineSymbol] = useState<"X" | "O">("X");
+  const [opponentQuit, setOpponentQuit] = useState(false);
   const [stats, setStats] = useState<Stats>(EMPTY_STATS);
   const [hintIndex, setHintIndex] = useState<number | null>(null);
+  const [turnExtensionUsed, setTurnExtensionUsed] = useState(false);
+  const [isAutoMoving, setIsAutoMoving] = useState(false);
 
   const [secondsLeft, setSecondsLeft] = useState<number>(TURN_SECONDS);
   const timerRef = useRef<ReturnType<typeof setInterval> | null>(null);
@@ -345,6 +362,7 @@ export default function TicTacToeGame({
   const timeoutHandledRef = useRef(false);
   const completionRecordedRef = useRef(false);
   const hintTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const reconnectRequestedRef = useRef(false);
 
   // In AI mode, human plays whichever side they were assigned by the toss.
   // If playerStarts is true, human is X. Otherwise human is O.
@@ -387,24 +405,31 @@ export default function TicTacToeGame({
 
   useEffect(() => {
     if (!socket) return;
-    const onInvite = (payload: { from: string; fromName?: string }) => {
-      setIncomingInvite({ from: payload.from, fromName: payload.fromName ?? "A friend" });
-    };
     const onRejected = () => setPendingInviteName(null);
-    const onStarted = (payload: { gameId: string; xId: string; oId: string }) => {
+    const onStarted = (payload: {
+      gameId: string;
+      xId: string;
+      oId: string;
+      board?: Board;
+      turn?: "X" | "O";
+    }) => {
       setMode("online");
       setOnlineGameId(payload.gameId);
       setOnlineSymbol(payload.xId === currentUser?.id ? "X" : "O");
       setPlayerStarts(payload.xId === currentUser?.id);
-      setTurn("X");
-      setBoard(Array(9).fill(null));
+      setTurn(payload.turn ?? "X");
+      setBoard(payload.board ?? Array(9).fill(null));
       setStatus("playing");
       setWinLine(null);
       setSecondsLeft(TURN_SECONDS);
+      setTurnExtensionUsed(false);
+      setIsAutoMoving(false);
+      setOpponentQuit(false);
+      reconnectRequestedRef.current = true;
       completionRecordedRef.current = false;
       setPendingInviteName(null);
       setFriendPickerOpen(false);
-      setIncomingInvite(null);
+      onClearInvite?.();
       setPhase("playing");
     };
     const onMove = (payload: { index: number; symbol: "X" | "O" }) => {
@@ -417,24 +442,65 @@ export default function TicTacToeGame({
       setTurn(payload.symbol === "X" ? "O" : "X");
       setAiThinking(false);
     };
-    const onEnded = () => {
+    const onEnded = (payload?: { reason?: string }) => {
       setOnlineGameId(null);
-      setStatus("draw");
+      if (payload?.reason === "opponent_quit") {
+        setStatus("draw");
+        setOpponentQuit(true);
+      }
+      setAiThinking(false);
     };
 
-    socket.on("tictactoe:invite", onInvite);
     socket.on("tictactoe:invite-rejected", onRejected);
     socket.on("tictactoe:started", onStarted);
     socket.on("tictactoe:move", onMove);
     socket.on("tictactoe:ended", onEnded);
     return () => {
-      socket.off("tictactoe:invite", onInvite);
       socket.off("tictactoe:invite-rejected", onRejected);
       socket.off("tictactoe:started", onStarted);
       socket.off("tictactoe:move", onMove);
       socket.off("tictactoe:ended", onEnded);
     };
-  }, [socket, currentUser?.id]);
+  }, [socket, currentUser?.id, onClearInvite]);
+
+  useEffect(() => {
+    if (!connected || !socket?.connected) {
+      reconnectRequestedRef.current = false;
+      return;
+    }
+    if (phase !== "menu" || reconnectRequestedRef.current) return;
+
+    reconnectRequestedRef.current = true;
+    socket.emit(
+      "tictactoe:reconnect",
+      {},
+      (result: {
+        ok: boolean;
+        gameId?: string;
+        xId?: string;
+        oId?: string;
+        turn?: "X" | "O";
+        board?: Board;
+      }) => {
+        if (!result.ok || !result.gameId || !result.xId || !result.oId) return;
+        const playerIsX = result.xId === currentUser?.id;
+        setMode("online");
+        setOnlineGameId(result.gameId);
+        setOnlineSymbol(playerIsX ? "X" : "O");
+        setPlayerStarts(playerIsX);
+        setTurn(result.turn ?? "X");
+        setBoard(result.board ?? Array(9).fill(null));
+        setStatus("playing");
+        setWinLine(null);
+        setOpponentQuit(false);
+        setSecondsLeft(TURN_SECONDS);
+        setTurnExtensionUsed(false);
+        setIsAutoMoving(false);
+        completionRecordedRef.current = false;
+        setPhase("playing");
+      },
+    );
+  }, [connected, currentUser?.id, phase, socket]);
 
   const startGameAfterToss = useCallback(
     (starts: boolean, nextMode: Mode = mode) => {
@@ -447,6 +513,8 @@ export default function TicTacToeGame({
       setWinLine(null);
       setAiThinking(false);
       setSecondsLeft(TURN_SECONDS);
+      setTurnExtensionUsed(false);
+      setIsAutoMoving(false);
       setMenuOpen(false);
       clearHint();
       setPhase("playing");
@@ -469,6 +537,13 @@ export default function TicTacToeGame({
       aiTurnRef.current = null;
       timeoutHandledRef.current = false;
       completionRecordedRef.current = false;
+      if (onlineGameId && socket?.connected) {
+        socket.emit("tictactoe:end", { gameId: onlineGameId, reason: "quit" });
+      }
+      setOnlineGameId(null);
+      setOpponentQuit(false);
+      setTurnExtensionUsed(false);
+      setIsAutoMoving(false);
       setBoard(Array(9).fill(null));
       setTurn("X");
       setStatus("playing");
@@ -479,13 +554,20 @@ export default function TicTacToeGame({
       setSecondsLeft(TURN_SECONDS);
       setPhase(nextMode === "online" ? "menu" : "toss");
     },
-    [mode, clearTimer, clearHint],
+    [mode, clearTimer, clearHint, onlineGameId, socket],
   );
 
   const finishGame = useCallback(
     (finalStatus: Status) => {
       clearTimer();
       clearHint();
+      if (mode === "online" && onlineGameId && socket?.connected) {
+        socket.emit(
+          "tictactoe:end",
+          { gameId: onlineGameId, reason: "completed" },
+          () => setOnlineGameId(null),
+        );
+      }
       setStatus(finalStatus);
       if (!completionRecordedRef.current) {
         completionRecordedRef.current = true;
@@ -548,7 +630,7 @@ export default function TicTacToeGame({
         });
       }
     },
-    [mode, stats, persistStats, clearTimer, clearHint, humanIs, onGameComplete],
+    [mode, stats, persistStats, clearTimer, clearHint, humanIs, onGameComplete, onlineGameId, socket],
   );
 
   useEffect(() => {
@@ -567,12 +649,20 @@ export default function TicTacToeGame({
 
   useEffect(() => {
     if (phase !== "playing" || status !== "playing") return;
-    setSecondsLeft(TURN_SECONDS);
     timeoutHandledRef.current = false;
+    const resetTimer = setTimeout(() => {
+      setSecondsLeft(TURN_SECONDS);
+      setTurnExtensionUsed(false);
+      setIsAutoMoving(false);
+    }, 0);
+    return () => clearTimeout(resetTimer);
   }, [turn, status, phase]);
 
+  const countsForThisDevice =
+    mode !== "online" || turn === onlineSymbol;
+
   useEffect(() => {
-    if (phase !== "playing" || status !== "playing") {
+    if (phase !== "playing" || status !== "playing" || !countsForThisDevice) {
       clearTimer();
       return;
     }
@@ -581,7 +671,7 @@ export default function TicTacToeGame({
       setSecondsLeft((s) => (s <= 1 ? 0 : s - 1));
     }, 1000);
     return () => clearTimer();
-  }, [turn, status, phase, clearTimer]);
+  }, [turn, status, phase, clearTimer, countsForThisDevice]);
 
   useEffect(() => {
     if (phase !== "playing" || status !== "playing") {
@@ -598,29 +688,59 @@ export default function TicTacToeGame({
     clearTimer();
     clearHint();
 
-    if (mode === "ai" && turn === humanIs) {
-      // Human ran out of time → auto-pick for human and hand off to AI.
-      setBoard((prev) => {
-        if (winnerOf(prev).winner) return prev;
-        const move = pickAutoMove([...prev], humanIs, aiIs);
-        if (move === -1 || prev[move] !== null) return prev;
-        const next = [...prev];
-        next[move] = humanIs;
-        return next;
-      });
-      setTurn(aiIs);
-    } else if (mode === "local") {
-      setBoard((prev) => {
-        if (winnerOf(prev).winner) return prev;
-        const move = pickAutoMove([...prev], turn, turn === "X" ? "O" : "X");
-        if (move === -1 || prev[move] !== null) return prev;
-        const next = [...prev];
-        next[move] = turn;
-        return next;
-      });
-      setTurn(turn === "X" ? "O" : "X");
-    }
-  }, [secondsLeft, status, mode, turn, humanIs, aiIs, clearTimer, clearHint, phase]);
+    if (!countsForThisDevice || (mode === "ai" && turn !== humanIs)) return;
+    let autoMoveTimer: ReturnType<typeof setTimeout> | null = null;
+    const loaderTimer = setTimeout(() => {
+      setIsAutoMoving(true);
+      autoMoveTimer = setTimeout(() => {
+        if (winnerOf(board).winner) {
+          setIsAutoMoving(false);
+          return;
+        }
+        const moveSymbol = mode === "ai" ? humanIs : turn;
+        const move = pickAutoMove(
+          [...board],
+          moveSymbol,
+          moveSymbol === "X" ? "O" : "X",
+        );
+        if (move < 0 || board[move] !== null) {
+          setIsAutoMoving(false);
+          return;
+        }
+        const next = [...board];
+        next[move] = moveSymbol;
+        setBoard(next);
+        const nextTurn = moveSymbol === "X" ? "O" : "X";
+        setTurn(nextTurn);
+        if (mode === "online" && onlineGameId && socket?.connected) {
+          socket.emit("tictactoe:move", {
+            gameId: onlineGameId,
+            index: move,
+            symbol: moveSymbol,
+          });
+        }
+        setIsAutoMoving(false);
+      }, 500);
+    }, 0);
+    return () => {
+      clearTimeout(loaderTimer);
+      if (autoMoveTimer) clearTimeout(autoMoveTimer);
+    };
+  }, [
+    secondsLeft,
+    status,
+    mode,
+    turn,
+    humanIs,
+    aiIs,
+    clearTimer,
+    clearHint,
+    phase,
+    countsForThisDevice,
+    board,
+    onlineGameId,
+    socket,
+  ]);
 
   useEffect(() => {
     if (phase !== "playing") return;
@@ -660,6 +780,7 @@ export default function TicTacToeGame({
     (index: number) => {
       if (phase !== "playing") return;
       if (status !== "playing") return;
+      if (isAutoMoving) return;
       if (board[index] !== null) return;
       if (mode === "ai" && turn !== humanIs) return;
       if (mode === "online" && turn !== onlineSymbol) return;
@@ -670,6 +791,7 @@ export default function TicTacToeGame({
       next[index] = turn;
       setBoard(next);
       setTurn(turn === "X" ? "O" : "X");
+      setIsAutoMoving(false);
       if (mode === "online" && onlineGameId && socket) {
         socket.emit("tictactoe:move", {
           gameId: onlineGameId,
@@ -678,7 +800,7 @@ export default function TicTacToeGame({
         });
       }
     },
-    [board, turn, status, mode, humanIs, clearHint, phase, onlineSymbol, onlineGameId, socket],
+    [board, turn, status, mode, humanIs, clearHint, phase, onlineSymbol, onlineGameId, socket, isAutoMoving],
   );
 
   const requestHint = useCallback(() => {
@@ -697,6 +819,18 @@ export default function TicTacToeGame({
       setHintIndex(null);
     }, HINT_DURATION_MS);
   }, [board, status, mode, turn, humanIs, aiIs, clearHint, phase]);
+
+  const addExtraTime = useCallback(() => {
+    if (
+      turnExtensionUsed ||
+      !countsForThisDevice ||
+      status !== "playing" ||
+      secondsLeft <= 0 ||
+      isAutoMoving
+    ) return;
+    setSecondsLeft((remaining) => remaining + 10);
+    setTurnExtensionUsed(true);
+  }, [countsForThisDevice, isAutoMoving, secondsLeft, status, turnExtensionUsed]);
 
   useEffect(() => {
     return () => {
@@ -727,16 +861,29 @@ export default function TicTacToeGame({
       "tictactoe:invite",
       { to: friend.id },
       (result: { ok: boolean; error?: string }) => {
-        if (!result.ok) setPendingInviteName(null);
+        if (!result.ok) {
+          setPendingInviteName(null);
+          Alert.alert("Could not send invite", result.error ?? "Please try again.");
+        }
       },
     );
   };
 
-  const respondToInvite = (accept: boolean) => {
+  const respondToInvite = useCallback((accept: boolean) => {
     if (!incomingInvite || !socket) return;
-    socket.emit("tictactoe:respond", { from: incomingInvite.from, accept });
-    if (!accept) setIncomingInvite(null);
-  };
+    if (onRespondToInvite) {
+      onRespondToInvite(incomingInvite.from, accept);
+    } else {
+      socket.emit("tictactoe:respond", { from: incomingInvite.from, accept });
+    }
+    if (!accept) onClearInvite?.();
+  }, [incomingInvite, onClearInvite, onRespondToInvite, socket]);
+
+  useEffect(() => {
+    if (!incomingInvite || !pendingInviteAction) return;
+    respondToInvite(pendingInviteAction === "accept");
+    onInviteActionHandled?.();
+  }, [incomingInvite, onInviteActionHandled, pendingInviteAction, respondToInvite]);
 
   const openOnlineFriends = () => {
     setMenuOpen(false);
@@ -761,12 +908,67 @@ export default function TicTacToeGame({
     }
   };
 
+  const requestBack = useCallback(() => {
+    if (phase !== "playing") {
+      onBack();
+      return;
+    }
+    if (mode === "online" && onlineGameId) {
+      Alert.alert(
+        "Tic-Tac-Toe match in progress",
+        "You can leave and resume this match later, or quit and notify your friend.",
+        [
+          { text: "Stay", style: "cancel" },
+          { text: "Leave and resume", onPress: onBack },
+          {
+            text: "Quit match",
+            style: "destructive",
+            onPress: () => {
+              if (!socket?.connected) {
+                Alert.alert(
+                  "Can't quit yet",
+                  "Reconnect to the server before quitting this match.",
+                );
+                return;
+              }
+              socket.emit(
+                "tictactoe:end",
+                { gameId: onlineGameId, reason: "quit" },
+                (result: { ok: boolean; error?: string }) => {
+                  if (!result.ok) {
+                    Alert.alert(
+                      "Could not quit match",
+                      result.error ?? "Please try again.",
+                    );
+                    return;
+                  }
+                  setOnlineGameId(null);
+                  onBack();
+                },
+              );
+            },
+          },
+        ],
+      );
+      return;
+    }
+    Alert.alert("Leave Tic-Tac-Toe?", "Do you want to leave this game?", [
+      { text: "Stay", style: "cancel" },
+      { text: "Quit", style: "destructive", onPress: onBack },
+    ]);
+  }, [mode, onBack, onlineGameId, phase, socket]);
+
+  useEffect(() => {
+    onRegisterBackHandler?.(requestBack);
+    return () => onRegisterBackHandler?.(null);
+  }, [onRegisterBackHandler, requestBack]);
+
   if (phase === "menu") {
     return (
       <SafeAreaView style={styles.safe} edges={["top", "left", "right", "bottom"]}>
         <StatusBar barStyle={isDark ? "light-content" : "dark-content"} />
         <View style={styles.header}>
-          <TouchableOpacity onPress={onBack} style={styles.backButton}>
+          <TouchableOpacity onPress={requestBack} style={styles.backButton}>
             <Ionicons name="arrow-back" size={24} color={theme.text} />
           </TouchableOpacity>
           <View style={styles.headerCenter}>
@@ -829,7 +1031,7 @@ export default function TicTacToeGame({
           <View style={[styles.friendSheet, { backgroundColor: theme.overlay }]}>
             <View style={styles.sheetHandle} />
             <Text style={styles.sheetTitle}>Choose an online friend</Text>
-            {users.filter((friend) => friend.id !== currentUser?.id && friend.online).map((friend) => (
+            {users.filter((friend) => friend.id !== currentUser?.id).map((friend) => (
               <TouchableOpacity
                 key={friend.id}
                 style={styles.friendRow}
@@ -841,13 +1043,15 @@ export default function TicTacToeGame({
                 </View>
                 <View style={{ flex: 1 }}>
                   <Text style={styles.sheetRowTitle}>{friend.name}</Text>
-                  <Text style={styles.sheetRowSubtitle}>Online</Text>
+                  <Text style={styles.sheetRowSubtitle}>
+                    {friend.online ? "Online" : "Invite by notification"}
+                  </Text>
                 </View>
                 <Ionicons name="send-outline" size={20} color={theme.accent} />
               </TouchableOpacity>
             ))}
-            {users.filter((friend) => friend.id !== currentUser?.id && friend.online).length === 0 && (
-              <Text style={styles.sheetRowSubtitle}>No friends are online right now.</Text>
+            {users.filter((friend) => friend.id !== currentUser?.id).length === 0 && (
+              <Text style={styles.sheetRowSubtitle}>No friends are available.</Text>
             )}
             {pendingInviteName && (
               <Text style={styles.sheetRowSubtitle}>Waiting for {pendingInviteName} to accept...</Text>
@@ -873,7 +1077,7 @@ export default function TicTacToeGame({
       <SafeAreaView style={styles.safe} edges={["top", "left", "right", "bottom"]}>
         <StatusBar barStyle={isDark ? "light-content" : "dark-content"} />
         <View style={styles.header}>
-          <TouchableOpacity onPress={onBack} style={styles.backButton}>
+          <TouchableOpacity onPress={requestBack} style={styles.backButton}>
             <Ionicons name="arrow-back" size={24} color={theme.text} />
           </TouchableOpacity>
           <View style={styles.headerCenter}>
@@ -920,7 +1124,7 @@ export default function TicTacToeGame({
       <StatusBar barStyle={isDark ? "light-content" : "dark-content"} />
 
       <View style={styles.header}>
-        <TouchableOpacity onPress={onBack} style={styles.backButton}>
+        <TouchableOpacity onPress={requestBack} style={styles.backButton}>
           <Ionicons name="arrow-back" size={24} color={theme.text} />
         </TouchableOpacity>
         <View style={styles.headerCenter}>
@@ -1062,7 +1266,7 @@ export default function TicTacToeGame({
         <View style={[styles.friendSheet, { backgroundColor: theme.overlay }]}>
           <View style={styles.sheetHandle} />
           <Text style={styles.sheetTitle}>Choose an online friend</Text>
-          {users.filter((friend) => friend.id !== currentUser?.id && friend.online).map((friend) => (
+          {users.filter((friend) => friend.id !== currentUser?.id).map((friend) => (
             <TouchableOpacity
               key={friend.id}
               style={styles.friendRow}
@@ -1074,13 +1278,15 @@ export default function TicTacToeGame({
               </View>
               <View style={{ flex: 1 }}>
                 <Text style={styles.sheetRowTitle}>{friend.name}</Text>
-                <Text style={styles.sheetRowSubtitle}>Online</Text>
+                <Text style={styles.sheetRowSubtitle}>
+                  {friend.online ? "Online" : "Invite by notification"}
+                </Text>
               </View>
               <Ionicons name="send-outline" size={20} color={theme.accent} />
             </TouchableOpacity>
           ))}
-          {users.filter((friend) => friend.id !== currentUser?.id && friend.online).length === 0 && (
-            <Text style={styles.sheetRowSubtitle}>No friends are online right now.</Text>
+          {users.filter((friend) => friend.id !== currentUser?.id).length === 0 && (
+            <Text style={styles.sheetRowSubtitle}>No friends are available.</Text>
           )}
           {pendingInviteName && (
             <Text style={styles.sheetRowSubtitle}>Waiting for {pendingInviteName} to accept...</Text>
@@ -1101,6 +1307,9 @@ export default function TicTacToeGame({
         <View style={styles.statusBanner}>
           {status === "playing" ? (
             <>
+              {(isAutoMoving || aiThinking) && (
+                <ActivityIndicator size="small" color={theme.accent} />
+              )}
               <View
                 style={[
                   styles.turnDot,
@@ -1108,32 +1317,50 @@ export default function TicTacToeGame({
                 ]}
               />
               <Text style={styles.statusText}>
-                {mode === "ai"
-                  ? turn === humanIs
-                    ? "Your turn"
-                    : aiThinking
-                      ? "AI thinking…"
-                      : "AI turn"
-                  : mode === "online"
-                    ? turn === onlineSymbol
+                {isAutoMoving
+                  ? "Time is up — making a move"
+                  : mode === "ai"
+                    ? turn === humanIs
                       ? "Your turn"
-                      : "Friend's turn"
-                    : `Player ${turn}'s turn`}
+                      : aiThinking
+                        ? "AI thinking…"
+                        : "AI turn"
+                    : mode === "online"
+                      ? turn === onlineSymbol
+                        ? "Your turn"
+                        : "Friend's turn"
+                      : `Player ${turn}'s turn`}
               </Text>
-              <View
-                style={[
-                  styles.timerPill,
-                  { backgroundColor: timerColor + "22" },
-                ]}
-              >
-                <Ionicons name="time-outline" size={12} color={timerColor} />
-                <Text style={[styles.timerText, { color: timerColor }]}>
-                  {secondsLeft}s
-                </Text>
-              </View>
+              {countsForThisDevice && (
+                <>
+                  <View
+                    style={[
+                      styles.timerPill,
+                      { backgroundColor: timerColor + "22" },
+                    ]}
+                  >
+                    <Ionicons name="time-outline" size={12} color={timerColor} />
+                    <Text style={[styles.timerText, { color: timerColor }]}>
+                      {secondsLeft}s
+                    </Text>
+                  </View>
+                  {!turnExtensionUsed && !isAutoMoving && (
+                    <TouchableOpacity
+                      onPress={addExtraTime}
+                      style={styles.extraTimeButton}
+                      accessibilityRole="button"
+                      accessibilityLabel="Add 10 seconds to this turn"
+                    >
+                      <Text style={styles.extraTimeText}>+10s</Text>
+                    </TouchableOpacity>
+                  )}
+                </>
+              )}
             </>
           ) : status === "draw" ? (
-            <Text style={styles.statusText}>It's a draw!</Text>
+            <Text style={styles.statusText}>
+              {opponentQuit ? "Your friend quit the match" : "It's a draw!"}
+            </Text>
           ) : (
             <Text
               style={[
@@ -1156,7 +1383,7 @@ export default function TicTacToeGame({
           )}
         </View>
 
-        {status === "playing" && (
+        {status === "playing" && countsForThisDevice && (
           <View
             style={[styles.timerTrack, { backgroundColor: theme.timerTrack }]}
           >
@@ -1291,7 +1518,7 @@ export default function TicTacToeGame({
             />
             <Text style={styles.resultTitle}>
               {status === "draw"
-                ? "Draw"
+                ? opponentQuit ? "Your friend quit the match" : "Draw"
                 : mode === "ai"
                   ? (status === "won-x" && humanIs === "X") ||
                     (status === "won-o" && humanIs === "O")
@@ -1577,7 +1804,7 @@ function createStyles(theme: ThemeColors) {
       borderRadius: 20,
     },
     turnDot: { width: 10, height: 10, borderRadius: 5 },
-    statusText: { fontSize: 13, fontWeight: "700", color: theme.text },
+    statusText: { flexShrink: 1, fontSize: 13, fontWeight: "700", color: theme.text },
 
     timerPill: {
       flexDirection: "row",
@@ -1589,6 +1816,14 @@ function createStyles(theme: ThemeColors) {
       marginLeft: 4,
     },
     timerText: { fontSize: 11, fontWeight: "800" },
+    extraTimeButton: {
+      minHeight: 28,
+      justifyContent: "center",
+      paddingHorizontal: 8,
+      borderRadius: 9,
+      backgroundColor: theme.surfaceAlt,
+    },
+    extraTimeText: { fontSize: 11, fontWeight: "800", color: theme.accent },
     timerTrack: {
       width: "100%",
       height: 4,
