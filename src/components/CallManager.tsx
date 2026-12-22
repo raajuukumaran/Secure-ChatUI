@@ -27,6 +27,7 @@ import {
   useSafeAreaInsets,
 } from "react-native-safe-area-context";
 import { Ionicons } from "@expo/vector-icons";
+import { getCallIceServers, type CallIceServer } from "../services/service";
 
 import {
   mediaDevices,
@@ -108,6 +109,12 @@ type CallManagerProps = {
   socket: Socket;
   currentUserId: string | number;
   selectedUser: ChatUser | null;
+  showCallActions?: boolean;
+  pendingNotificationAction?: {
+    callId: string;
+    action: "accept" | "decline";
+  } | null;
+  onNotificationActionHandled?: () => void;
 };
 
 /** Exposed via ref so ChatScreen can trigger calls on mount (autoCall). */
@@ -126,13 +133,6 @@ type ControlButtonProps = {
 /* -------------------------------------------------------------------------- */
 /* CONFIGURATION                                                              */
 /* -------------------------------------------------------------------------- */
-
-const ICE_SERVERS = {
-  iceServers: [
-    { urls: "stun:stun.l.google.com:19302" },
-    { urls: "stun:stun1.l.google.com:19302" },
-  ],
-};
 
 const CALL_TIMEOUT_MS = 45_000;
 
@@ -234,7 +234,17 @@ function AvatarDisplay({
 /* -------------------------------------------------------------------------- */
 
 const CallManager = forwardRef<CallManagerHandle, CallManagerProps>(
-  function CallManager({ socket, currentUserId, selectedUser }, ref) {
+  function CallManager(
+    {
+      socket,
+      currentUserId,
+      selectedUser,
+      showCallActions = true,
+      pendingNotificationAction = null,
+      onNotificationActionHandled,
+    },
+    ref,
+  ) {
     const { height: screenHeight, width: screenWidth } = useWindowDimensions();
 
     const compact = screenHeight < 700;
@@ -262,6 +272,7 @@ const CallManager = forwardRef<CallManagerHandle, CallManagerProps>(
     const incomingOfferRef = useRef<CallSessionDescription | null>(null);
     const pendingCandidatesRef = useRef<IcePayload["candidate"][]>([]);
     const finishedCallIdsRef = useRef<Set<string>>(new Set());
+    const turnConfiguredRef = useRef(false);
 
     const callTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);
     const mountedRef = useRef(true);
@@ -446,8 +457,11 @@ const CallManager = forwardRef<CallManagerHandle, CallManagerProps>(
     /* ------------------------------------------------------------------------ */
 
     const createPeerConnection = useCallback(
-      (activeCallId: string): RTCPeerConnection => {
-        const pc = new RTCPeerConnection(ICE_SERVERS);
+      (
+        activeCallId: string,
+        iceServers: CallIceServer[],
+      ): RTCPeerConnection => {
+        const pc = new RTCPeerConnection({ iceServers });
         peerConnectionRef.current = pc;
 
         pc.onicecandidate = (event: any) => {
@@ -484,7 +498,9 @@ const CallManager = forwardRef<CallManagerHandle, CallManagerProps>(
           if (pc.connectionState === "failed") {
             Alert.alert(
               "Connection failed",
-              "Unable to establish the call.",
+              turnConfiguredRef.current
+                ? "Unable to establish the call. Check the other device's connection and try again."
+                : "Unable to establish the call. The server has no TURN relay configured, so calls may fail on mobile or restricted networks.",
             );
             void finishCall(true);
           }
@@ -552,13 +568,22 @@ const CallManager = forwardRef<CallManagerHandle, CallManagerProps>(
           InCallManager.start({ media: mode, ringback: "_DEFAULT_" });
           InCallManager.setSpeakerphoneOn(mode === "video");
 
+          const iceResult = await getCallIceServers(socket);
+          if (!iceResult.ok) throw new Error(iceResult.error);
+          turnConfiguredRef.current = iceResult.turnConfigured;
+          if (!iceResult.turnConfigured) {
+            console.warn(
+              "[call] No TURN relay is configured; calls may fail on mobile or restricted networks.",
+            );
+          }
+
           const stream = await acquireMedia(mode);
           if (getActiveCallId(callRef) !== nextCall.callId) {
             stopStream(stream);
             return;
           }
 
-          const pc = createPeerConnection(nextCall.callId);
+          const pc = createPeerConnection(nextCall.callId, iceResult.iceServers);
           addLocalTracks(pc, stream);
 
           const offer = await pc.createOffer({
@@ -666,13 +691,22 @@ const CallManager = forwardRef<CallManagerHandle, CallManagerProps>(
         InCallManager.start({ media: activeCall.mode });
         InCallManager.setSpeakerphoneOn(activeCall.mode === "video");
 
+        const iceResult = await getCallIceServers(socket);
+        if (!iceResult.ok) throw new Error(iceResult.error);
+        turnConfiguredRef.current = iceResult.turnConfigured;
+        if (!iceResult.turnConfigured) {
+          console.warn(
+            "[call] No TURN relay is configured; calls may fail on mobile or restricted networks.",
+          );
+        }
+
         const stream = await acquireMedia(activeCall.mode);
         if (getActiveCallId(callRef) !== activeCallId) {
           stopStream(stream);
           return;
         }
 
-        const pc = createPeerConnection(activeCallId);
+        const pc = createPeerConnection(activeCallId, iceResult.iceServers);
         addLocalTracks(pc, stream);
 
         await pc.setRemoteDescription(
@@ -722,6 +756,30 @@ const CallManager = forwardRef<CallManagerHandle, CallManagerProps>(
       finishCall,
     ]);
 
+    useEffect(() => {
+      if (
+        !pendingNotificationAction ||
+        call?.callId !== pendingNotificationAction.callId ||
+        !call.incoming
+      ) {
+        return;
+      }
+
+      onNotificationActionHandled?.();
+      if (pendingNotificationAction.action === "accept") {
+        void acceptCall();
+      } else {
+        void finishCall(true, true);
+      }
+    }, [
+      pendingNotificationAction,
+      call?.callId,
+      call?.incoming,
+      acceptCall,
+      finishCall,
+      onNotificationActionHandled,
+    ]);
+
     /* ------------------------------------------------------------------------ */
     /* SOCKET LISTENERS (with incoming Ringtone)                                */
     /* ------------------------------------------------------------------------ */
@@ -733,14 +791,14 @@ const CallManager = forwardRef<CallManagerHandle, CallManagerProps>(
         if (!payload?.callId || !payload?.offer?.sdp || !payload?.from)
           return;
         if (callRef.current) {
+          if (callRef.current.callId === payload.callId) return;
           socket.emit("call:reject", { callId: payload.callId });
           return;
         }
 
-        const incomingAvatar =
-          (isValidAvatarUri(payload.fromAvatar)
-            ? payload.fromAvatar
-            : null) ?? getUserAvatar(selectedUser);
+        const incomingAvatar = isValidAvatarUri(payload.fromAvatar)
+          ? payload.fromAvatar
+          : null;
 
         const incomingCall: CallInfo = {
           callId: payload.callId,
@@ -839,6 +897,7 @@ const CallManager = forwardRef<CallManagerHandle, CallManagerProps>(
       socket.on("call:ice", onIceCandidate);
       socket.on("call:rejected", onCallRejected);
       socket.on("call:ended", onCallEnded);
+      if (socket.connected) socket.emit("call:resume", {});
 
       return () => {
         mountedRef.current = false;
@@ -874,7 +933,6 @@ const CallManager = forwardRef<CallManagerHandle, CallManagerProps>(
       clearCallTimeout,
       flushPendingCandidates,
       stopStream,
-      selectedUser,
     ]);
 
     /* ------------------------------------------------------------------------ */
@@ -953,7 +1011,8 @@ const CallManager = forwardRef<CallManagerHandle, CallManagerProps>(
 
     return (
       <>
-        <View style={styles.callActions}>
+        {showCallActions && (
+          <View style={styles.callActions}>
           <Pressable
             accessibilityRole="button"
             accessibilityLabel="Start audio call"
@@ -979,7 +1038,8 @@ const CallManager = forwardRef<CallManagerHandle, CallManagerProps>(
           >
             <Ionicons name="videocam-outline" size={22} color="#FFFFFF" />
           </Pressable>
-        </View>
+          </View>
+        )}
 
         <Modal
           visible={!!call && isCallScreenVisible}

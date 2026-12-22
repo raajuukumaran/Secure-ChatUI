@@ -38,6 +38,7 @@
       }
     },
     "plugins": [
+      "./plugins/withCmakeObjectPathMax",
       "@react-native-firebase/app",
       "@react-native-firebase/app-check",
       [

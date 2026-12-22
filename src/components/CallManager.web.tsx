@@ -70,6 +70,12 @@ type Props = {
   socket: Socket;
   currentUserId: string | number;
   selectedUser: ChatUser | null;
+  showCallActions?: boolean;
+  pendingNotificationAction?: {
+    callId: string;
+    action: "accept" | "decline";
+  } | null;
+  onNotificationActionHandled?: () => void;
 };
 
 export type CallManagerHandle = {
@@ -169,7 +175,15 @@ function AvatarDisplay({
 }
 
 const CallManager = forwardRef<CallManagerHandle, Props>(
-  function CallManager({ socket, currentUserId, selectedUser }, ref) {
+  function CallManager(
+    {
+      socket,
+      currentUserId,
+      selectedUser,
+      showCallActions = true,
+    },
+    ref,
+  ) {
     const [call, setCall] = useState<CallInfo | null>(null);
     const [localStream, setLocalStream] = useState<MediaStream | null>(null);
     const [remoteStream, setRemoteStream] = useState<MediaStream | null>(null);
@@ -821,33 +835,35 @@ const CallManager = forwardRef<CallManagerHandle, Props>(
 
     return (
       <>
-        <View style={styles.callActions}>
-          <Pressable
-            accessibilityRole="button"
-            accessibilityLabel="Start audio call"
-            style={[
-              styles.audioCallButton,
-              (!selectedUser || !!call) && styles.disabledButton,
-            ]}
-            disabled={!selectedUser || !!call}
-            onPress={() => void startCall("audio")}
-          >
-            <Ionicons name="call-outline" size={21} color="#FFFFFF" />
-          </Pressable>
+        {showCallActions && (
+          <View style={styles.callActions}>
+            <Pressable
+              accessibilityRole="button"
+              accessibilityLabel="Start audio call"
+              style={[
+                styles.audioCallButton,
+                (!selectedUser || !!call) && styles.disabledButton,
+              ]}
+              disabled={!selectedUser || !!call}
+              onPress={() => void startCall("audio")}
+            >
+              <Ionicons name="call-outline" size={21} color="#FFFFFF" />
+            </Pressable>
 
-          <Pressable
-            accessibilityRole="button"
-            accessibilityLabel="Start video call"
-            style={[
-              styles.videoCallButton,
-              (!selectedUser || !!call) && styles.disabledButton,
-            ]}
-            disabled={!selectedUser || !!call}
-            onPress={() => void startCall("video")}
-          >
-            <Ionicons name="videocam-outline" size={22} color="#FFFFFF" />
-          </Pressable>
-        </View>
+            <Pressable
+              accessibilityRole="button"
+              accessibilityLabel="Start video call"
+              style={[
+                styles.videoCallButton,
+                (!selectedUser || !!call) && styles.disabledButton,
+              ]}
+              disabled={!selectedUser || !!call}
+              onPress={() => void startCall("video")}
+            >
+              <Ionicons name="videocam-outline" size={22} color="#FFFFFF" />
+            </Pressable>
+          </View>
+        )}
 
         <audio
           ref={ringtoneRef}

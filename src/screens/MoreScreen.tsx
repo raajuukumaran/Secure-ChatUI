@@ -30,6 +30,7 @@ export type AppKey =
   | "chess"
   | "carrom"
   | "car-race"
+  | "rummy"
   | "assistant"
   | "translate"
   | "summarize"
@@ -59,6 +60,7 @@ const APP_KEYS = new Set<string>([
   "chess",
   "carrom",
   "car-race",
+  "rummy",
   "assistant",
   "translate",
   "summarize",
@@ -149,7 +151,47 @@ export default function MoreScreen({
     void getAppCatalog()
       .then((catalog) => {
         if (active) {
-          setGroups(catalog);
+          const games = catalog.find((group) => group.key === "games");
+          const hasRummy = games?.tiles.some((tile) => tile.key === "rummy");
+          const updatedCatalog = games
+            ? catalog.map((group) =>
+                group.key === "games" && !hasRummy
+                  ? {
+                      ...group,
+                      tiles: [
+                        ...group.tiles,
+                        {
+                          key: "rummy",
+                          icon: "card-outline",
+                          title: "Rummy",
+                          subtitle: "Classic 13-card Rummy · friends & AI",
+                          pro: false,
+                          color: "#147A4B",
+                        },
+                      ],
+                    }
+                  : group,
+              )
+            : [
+                ...catalog,
+                {
+                  key: "games",
+                  title: "Games",
+                  icon: "game-controller",
+                  color: "#2563EB",
+                  tiles: [
+                    {
+                      key: "rummy",
+                      icon: "card-outline",
+                      title: "Rummy",
+                      subtitle: "Classic 13-card Rummy · friends & AI",
+                      pro: false,
+                      color: "#147A4B",
+                    },
+                  ],
+                },
+              ];
+          setGroups(updatedCatalog);
           setCatalogError("");
         }
       })
@@ -381,6 +423,7 @@ export default function MoreScreen({
                 ["chess", "Chess"],
                 ["carrom", "Carrom"],
                 ["car-race", "Car Racing"],
+                ["rummy", "Rummy"],
               ].map(([key, label]) => (
                 <TouchableOpacity
                   key={key}

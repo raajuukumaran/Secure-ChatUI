@@ -26,6 +26,7 @@ import AsyncStorage from "@react-native-async-storage/async-storage";
 
 import Home from "./src/components/Home";
 import ChatScreen from "./src/components/ChatScreen";
+import CallManager, { type CallManagerHandle } from "./src/components/CallManager";
 import ProfileScreen from "./src/components/ProfileScreen";
 import OnboardingScreen from "./src/components/OnboardingScreen";
 import SnakeGame from "./src/components/Games/SnakeGame";
@@ -35,6 +36,7 @@ import TwentyFortyEightGame from "./src/components/Games/TwentyFortyEightGame";
 import ChessGame from "./src/components/Games/ChessGame";
 import CarromGame from "./src/components/Games/CarromGame";
 import CarRacingGame from "./src/components/Games/CarRacingGame";
+import RummyGame from "./src/components/Games/RummyGame";
 import MoreScreen, { type AppKey } from "./src/screens/MoreScreen";
 import AIProScreen from "./src/screens/AIProScreen";
 import ComingSoon from "./src/screens/ComingSoon";
@@ -114,18 +116,35 @@ import {
 import {
   addChessInviteNotificationResponseListener,
   addTicTacToeInviteNotificationResponseListener,
+  addCarromInviteNotificationResponseListener,
+  addRummyInviteNotificationResponseListener,
   addMessageNotificationResponseListener,
+  addCallNotificationResponseListener,
   clearChessInviteNotificationResponse,
   clearTicTacToeInviteNotificationResponse,
+  clearCarromInviteNotificationResponse,
+  clearRummyInviteNotificationResponse,
+  clearMessageNotificationResponse,
+  clearCallNotificationResponse,
   getLastChessInviteNotificationResponse,
   getLastTicTacToeInviteNotificationResponse,
-  getMessageNotificationSenderId,
+  getLastCarromInviteNotificationResponse,
+  getLastRummyInviteNotificationResponse,
+  getLastMessageNotificationResponse,
+  getLastCallNotificationResponse,
+  dismissNotification,
   registerPushToken,
   showChessInviteNotification,
   showTicTacToeInviteNotification,
+  showCarromInviteNotification,
+  showRummyInviteNotification,
   showMessageNotification,
   type ChessInviteNotificationResponse,
   type TicTacToeInviteNotificationResponse,
+  type CarromInviteNotificationResponse,
+  type RummyInviteNotificationResponse,
+  type MessageNotificationResponse,
+  type CallNotificationResponse,
 } from "./src/services/notifications";
 import type { Message, User } from "./src/types/chat";
 import type { GameCompletion, GameCompletionDraft, PendingActivity } from "./src/types/history";
@@ -139,6 +158,14 @@ type IncomingChessInvite = { from: string; fromName: string };
 type ChessInviteAction = "accept" | "decline";
 type IncomingTicTacToeInvite = { from: string; fromName: string };
 type TicTacToeInviteAction = "accept" | "decline";
+type IncomingCarromInvite = { from: string; fromName: string };
+type CarromInviteAction = "accept" | "decline";
+type IncomingRummyInvite = { lobbyId: string; from: string; fromName: string };
+type RummyInviteAction = "accept" | "decline";
+type PendingCallNotificationAction = {
+  callId: string;
+  action: "accept" | "decline";
+};
 
 function createActivityId(): string {
   return `${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
@@ -243,6 +270,11 @@ const APP_META: Record<
     title: "Carrom",
     subtitle: "Pocket coins in a local two-player match.",
     icon: "ellipse-outline",
+  },
+  rummy: {
+    title: "Rummy",
+    subtitle: "Classic 13-card Rummy with AI or friends.",
+    icon: "card-outline",
   },
   "car-race": {
     title: "Car Racing",
@@ -356,10 +388,20 @@ function AppContent() {
     useState<IncomingTicTacToeInvite | null>(null);
   const [ticTacToeInviteAction, setTicTacToeInviteAction] =
     useState<TicTacToeInviteAction | null>(null);
+  const [incomingCarromInvite, setIncomingCarromInvite] =
+    useState<IncomingCarromInvite | null>(null);
+  const [carromInviteAction, setCarromInviteAction] =
+    useState<CarromInviteAction | null>(null);
+  const [incomingRummyInvite, setIncomingRummyInvite] =
+    useState<IncomingRummyInvite | null>(null);
+  const [rummyInviteAction, setRummyInviteAction] =
+    useState<RummyInviteAction | null>(null);
   const [isLocked, setIsLocked] = useState(false);
   const [biometricEnabled, setBiometricEnabled] = useState(false);
 
   const [autoCall, setAutoCall] = useState<CallMode | null>(null);
+  const [pendingCallNotificationAction, setPendingCallNotificationAction] =
+    useState<PendingCallNotificationAction | null>(null);
 
   const [needsOnboarding, setNeedsOnboarding] = useState(false);
   const [onboardingSaving, setOnboardingSaving] = useState(false);
@@ -374,6 +416,12 @@ function AppContent() {
   const selectedUserIdRef = useRef<string | null>(null);
   const receivedIdsRef = useRef<Set<string>>(new Set());
   const socketRef = useRef<Socket | null>(null);
+  const callManagerRef = useRef<CallManagerHandle | null>(null);
+  const pendingMessageNotificationResponsesRef = useRef(
+    new Map<string, MessageNotificationResponse>(),
+  );
+  const handledMessageNotificationIdsRef = useRef(new Set<string>());
+  const handledCallNotificationIdsRef = useRef(new Set<string>());
   const previousUserIdsRef = useRef<Set<string>>(new Set());
   const seenUserIdsRef = useRef<Set<string>>(new Set());
   const joinedOnceRef = useRef(false);
@@ -382,7 +430,6 @@ function AppContent() {
   const firstUsersListSeenRef = useRef(false);
 
   const retryTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
-  const pendingDeepLinkUserIdRef = useRef<string | null>(null);
   const chessBackHandlerRef = useRef<(() => void) | null>(null);
   const ticTacToeBackHandlerRef = useRef<(() => void) | null>(null);
 
@@ -431,6 +478,37 @@ function AppContent() {
     },
     [],
   );
+  const handleCarromInviteNotificationResponse = useCallback(
+    (response: CarromInviteNotificationResponse) => {
+      setIncomingCarromInvite({
+        from: response.from,
+        fromName: response.fromName,
+      });
+      setCarromInviteAction(
+        response.action === "open" ? null : response.action,
+      );
+      setActiveApp("carrom");
+      void clearCarromInviteNotificationResponse().catch((error: unknown) =>
+        console.warn("Could not clear the handled Carrom invite notification:", error),
+      );
+    },
+    [],
+  );
+  const handleRummyInviteNotificationResponse = useCallback(
+    (response: RummyInviteNotificationResponse) => {
+      setIncomingRummyInvite({
+        lobbyId: response.lobbyId,
+        from: response.from,
+        fromName: response.fromName,
+      });
+      setRummyInviteAction(response.action === "open" ? null : response.action);
+      setActiveApp("rummy");
+      void clearRummyInviteNotificationResponse().catch((error: unknown) =>
+        console.warn("Could not clear the handled Rummy invite notification:", error),
+      );
+    },
+    [],
+  );
   const clearIncomingChessInvite = useCallback(() => {
     setIncomingChessInvite(null);
     setChessInviteAction(null);
@@ -445,6 +523,22 @@ function AppContent() {
   }, []);
   const clearTicTacToeInviteAction = useCallback(
     () => setTicTacToeInviteAction(null),
+    [],
+  );
+  const clearIncomingCarromInvite = useCallback(() => {
+    setIncomingCarromInvite(null);
+    setCarromInviteAction(null);
+  }, []);
+  const clearCarromInviteAction = useCallback(
+    () => setCarromInviteAction(null),
+    [],
+  );
+  const clearIncomingRummyInvite = useCallback(() => {
+    setIncomingRummyInvite(null);
+    setRummyInviteAction(null);
+  }, []);
+  const clearRummyInviteAction = useCallback(
+    () => setRummyInviteAction(null),
     [],
   );
   const respondToChessInvite = useCallback(
@@ -487,6 +581,46 @@ function AppContent() {
     },
     [clearIncomingTicTacToeInvite, socket],
   );
+  const respondToCarromInvite = useCallback(
+    (from: string, accept: boolean) => {
+      if (!socket?.connected) return;
+      socket.emit(
+        "carrom:respond",
+        { from, accept },
+        (result: { ok: boolean; error?: string }) => {
+          if (!result.ok) {
+            Alert.alert(
+              "Could not respond to Carrom invite",
+              result.error ?? "Please try again.",
+            );
+            clearIncomingCarromInvite();
+          }
+        },
+      );
+      if (!accept) clearIncomingCarromInvite();
+    },
+    [clearIncomingCarromInvite, socket],
+  );
+  const respondToRummyInvite = useCallback(
+    (lobbyId: string, from: string, accept: boolean) => {
+      if (!socket?.connected) return;
+      socket.emit(
+        "rummy:respond",
+        { lobbyId, from, accept },
+        (result: { ok: boolean; error?: string }) => {
+          if (!result.ok) {
+            Alert.alert(
+              "Could not respond to Rummy invite",
+              result.error ?? "Please try again.",
+            );
+            clearIncomingRummyInvite();
+          }
+        },
+      );
+      if (!accept) clearIncomingRummyInvite();
+    },
+    [clearIncomingRummyInvite, socket],
+  );
 
   useEffect(() => {
     if (Platform.OS === "web") return;
@@ -516,6 +650,34 @@ function AppContent() {
       );
     return () => subscription.remove();
   }, [handleTicTacToeInviteNotificationResponse]);
+  useEffect(() => {
+    if (Platform.OS === "web") return;
+    const subscription = addCarromInviteNotificationResponseListener(
+    handleCarromInviteNotificationResponse,
+    );
+    void getLastCarromInviteNotificationResponse()
+    .then((response) => {
+      if (response) handleCarromInviteNotificationResponse(response);
+    })
+    .catch((error: unknown) =>
+      console.warn("Could not read the launch Carrom invite notification:", error),
+    );
+    return () => subscription.remove();
+  }, [handleCarromInviteNotificationResponse]);
+  useEffect(() => {
+    if (Platform.OS === "web") return;
+    const subscription = addRummyInviteNotificationResponseListener(
+      handleRummyInviteNotificationResponse,
+    );
+    void getLastRummyInviteNotificationResponse()
+      .then((response) => {
+        if (response) handleRummyInviteNotificationResponse(response);
+      })
+      .catch((error: unknown) =>
+        console.warn("Could not read the launch Rummy invite notification:", error),
+      );
+    return () => subscription.remove();
+  }, [handleRummyInviteNotificationResponse]);
 
   const profilePicRef = useRef<string | null>(profilePic);
   useEffect(() => {
@@ -725,6 +887,118 @@ function AppContent() {
     [],
   );
 
+  const handleMessageNotificationResponse = useCallback(
+    (response: MessageNotificationResponse) => {
+      if (handledMessageNotificationIdsRef.current.has(response.notificationId)) {
+        return;
+      }
+
+      const activeSocket = socketRef.current;
+      const user = currentUserRef.current;
+      if (!user || !activeSocket?.connected) {
+        pendingMessageNotificationResponsesRef.current.set(
+          response.notificationId,
+          response,
+        );
+        return;
+      }
+
+      handledMessageNotificationIdsRef.current.add(response.notificationId);
+      pendingMessageNotificationResponsesRef.current.delete(
+        response.notificationId,
+      );
+      void dismissNotification(response.notificationId).catch((notificationError) =>
+        console.warn("Could not dismiss the message notification:", notificationError),
+      );
+      void clearMessageNotificationResponse().catch((notificationError) =>
+        console.warn("Could not clear the message notification response:", notificationError),
+      );
+
+      const target = usersRef.current.find(
+        (candidate) => candidate.id === response.senderId,
+      ) ?? {
+        id: response.senderId,
+        name: knownNamesRef.current[response.senderId] ?? "User",
+        online: false,
+      };
+
+      const markMessageRead = () => {
+        if (!response.messageId) {
+          void openConversation(target);
+          return;
+        }
+        sendSeen(activeSocket, response.messageId, response.senderId);
+        void updateStoredMessageStatus(response.messageId, "seen").catch(
+          (storageError) =>
+            console.warn("Could not cache the read message status:", storageError),
+        );
+        setMessages((previous) =>
+          previous.map((message) =>
+            message.id === response.messageId
+              ? { ...message, status: "seen" }
+              : message,
+          ),
+        );
+        setUnreadCounts((previous) => {
+          const unread = previous[response.senderId] ?? 0;
+          if (unread === 0) return previous;
+          const next = { ...previous, [response.senderId]: unread - 1 };
+          queueSaveUnread(next);
+          return next;
+        });
+      };
+
+      if (response.action === "open") {
+        void openConversation(target);
+      } else if (response.action === "mark_read") {
+        markMessageRead();
+      } else if (response.replyText?.trim()) {
+        const replyText = response.replyText.trim();
+        void sendPrivateMessage(activeSocket, response.senderId, {
+          kind: "text",
+          text: replyText,
+        })
+          .then((result) => {
+            if (!result.ok) {
+              Alert.alert("Reply not sent", result.error);
+              return;
+            }
+            markMessageRead();
+          })
+          .catch((sendError: unknown) => {
+            console.error("Could not send the notification reply:", sendError);
+            Alert.alert("Reply not sent", "Please open the conversation and retry.");
+          });
+      }
+    },
+    [openConversation],
+  );
+
+  const handleCallNotificationResponse = useCallback(
+    (response: CallNotificationResponse) => {
+      if (handledCallNotificationIdsRef.current.has(response.notificationId)) {
+        return;
+      }
+      handledCallNotificationIdsRef.current.add(response.notificationId);
+      void dismissNotification(response.notificationId).catch((notificationError) =>
+        console.warn("Could not dismiss the call notification:", notificationError),
+      );
+      void clearCallNotificationResponse().catch((notificationError) =>
+        console.warn("Could not clear the call notification response:", notificationError),
+      );
+      if (response.action === "open") return;
+      setPendingCallNotificationAction({
+        callId: response.callId,
+        action: response.action,
+      });
+    },
+    [],
+  );
+
+  const clearPendingCallNotificationAction = useCallback(() => {
+    setPendingCallNotificationAction(null);
+  }, []);
+
   const closeConversation = useCallback(() => {
     selectedUserIdRef.current = null;
     setSelectedUser(null);
@@ -831,24 +1105,19 @@ function AppContent() {
 
     (async () => {
       if (Platform.OS !== "web") {
-        void getMessageNotificationSenderId()
-          .then((senderId) => {
-            if (!mounted || !senderId) return;
-            if (currentUserRef.current && socketRef.current?.connected) {
-              const target = usersRef.current.find(
-                (user) => user.id === senderId,
-              ) ?? {
-                id: senderId,
-                name: knownNamesRef.current[senderId] ?? "User",
-                online: false,
-              };
-              void openConversation(target);
-              return;
-            }
-            pendingDeepLinkUserIdRef.current = senderId;
+        void getLastMessageNotificationResponse()
+          .then((response) => {
+            if (mounted && response) handleMessageNotificationResponse(response);
           })
           .catch((error: unknown) =>
             console.warn("Could not read the launch notification:", error),
+          );
+        void getLastCallNotificationResponse()
+          .then((response) => {
+            if (mounted && response) handleCallNotificationResponse(response);
+          })
+          .catch((error: unknown) =>
+            console.warn("Could not read the launch call notification:", error),
           );
       }
 
@@ -1081,6 +1350,10 @@ function AppContent() {
           }
 
           await registerDevicePushToken(client, stableUser.id);
+          client.emit("call:resume");
+          for (const response of pendingMessageNotificationResponsesRef.current.values()) {
+            handleMessageNotificationResponse(response);
+          }
 
           sendLastSeen(client, stableUser.id, new Date().toISOString());
           await saveLastSeenAt(new Date().toISOString());
@@ -1102,22 +1375,6 @@ function AppContent() {
             console.error("[activity] Queued activity sync failed:", activityError);
           }
 
-          const pendingId = pendingDeepLinkUserIdRef.current;
-          if (pendingId) {
-            pendingDeepLinkUserIdRef.current = null;
-            setTimeout(() => {
-              const match = usersRef.current.find((u) => u.id === pendingId);
-              if (match) {
-                void openConversation(match);
-              } else {
-                void openConversation({
-                  id: pendingId,
-                  name: knownNamesRef.current[pendingId] ?? "User",
-                  online: false,
-                } as User);
-              }
-            }, 400);
-          }
         } catch {
           setError("Connection error. Retrying…");
           if (client.connected) {
@@ -1226,10 +1483,86 @@ function AppContent() {
         setIncomingTicTacToeInvite(null);
         setTicTacToeInviteAction(null);
       };
+      const onCarromInvite = (payload: {
+        from?: unknown;
+        fromName?: unknown;
+      }) => {
+        if (typeof payload?.from !== "string" || payload.from.trim() === "") {
+          console.warn("[Carrom invite] Ignored an invite with no sender ID.");
+          return;
+        }
+        const invite = {
+          from: payload.from,
+          fromName:
+            typeof payload.fromName === "string" && payload.fromName.trim()
+              ? payload.fromName
+              : "A friend",
+        };
+        setIncomingCarromInvite(invite);
+        if (Platform.OS !== "web" && AppState.currentState === "active") {
+          void showCarromInviteNotification(invite.fromName, invite.from).catch(
+            (notificationError: unknown) =>
+              console.warn(
+                "[Carrom invite] Could not show the invite notification:",
+                notificationError,
+              ),
+          );
+        }
+      };
+      const onCarromStarted = () => {
+        setIncomingCarromInvite(null);
+        setCarromInviteAction(null);
+      };
+      const onRummyInvite = (payload: {
+        lobbyId?: unknown;
+        from?: unknown;
+        fromName?: unknown;
+      }) => {
+        if (
+          typeof payload?.lobbyId !== "string" ||
+          typeof payload.from !== "string" ||
+          !payload.lobbyId.trim() ||
+          !payload.from.trim()
+        ) {
+          console.warn("[Rummy invite] Ignored an invite with missing identifiers.");
+          return;
+        }
+        const invite = {
+          lobbyId: payload.lobbyId,
+          from: payload.from,
+          fromName:
+            typeof payload.fromName === "string" && payload.fromName.trim()
+              ? payload.fromName
+              : "A friend",
+        };
+        setIncomingRummyInvite(invite);
+        setRummyInviteAction(null);
+        setActiveApp("rummy");
+        if (Platform.OS !== "web" && AppState.currentState === "active") {
+          void showRummyInviteNotification(
+            invite.fromName,
+            invite.from,
+            invite.lobbyId,
+          ).catch((notificationError: unknown) =>
+            console.warn(
+              "[Rummy invite] Could not show the invite notification:",
+              notificationError,
+            ),
+          );
+        }
+      };
+      const onRummyStarted = () => {
+        setIncomingRummyInvite(null);
+        setRummyInviteAction(null);
+      };
       client.on("chess:invite", onChessInvite);
       client.on("chess:started", onChessStarted);
       client.on("tictactoe:invite", onTicTacToeInvite);
       client.on("tictactoe:started", onTicTacToeStarted);
+      client.on("carrom:invite", onCarromInvite);
+      client.on("carrom:started", onCarromStarted);
+      client.on("rummy:invite", onRummyInvite);
+      client.on("rummy:started", onRummyStarted);
       const onFeatureAccessUpdate = (payload: {
         featureKey?: unknown;
         enabled?: unknown;
@@ -1496,6 +1829,7 @@ function AppContent() {
                 message.senderName ?? "New message",
                 message.text,
                 message.senderId,
+                message.id,
               ).catch((error) =>
                 console.warn("[push] Local message notification failed:", error),
               );
@@ -1540,6 +1874,10 @@ function AppContent() {
         client.off("chess:started", onChessStarted);
         client.off("tictactoe:invite", onTicTacToeInvite);
         client.off("tictactoe:started", onTicTacToeStarted);
+        client.off("carrom:invite", onCarromInvite);
+        client.off("carrom:started", onCarromStarted);
+        client.off("rummy:invite", onRummyInvite);
+        client.off("rummy:started", onRummyStarted);
         client.off("user:feature-access:update", onFeatureAccessUpdate);
         client.off("user:pro-status:update", onProStatusUpdate);
         client.disconnect();
@@ -1561,7 +1899,8 @@ function AppContent() {
     };
   }, [
     updateCurrentUser,
-    openConversation,
+    handleCallNotificationResponse,
+    handleMessageNotificationResponse,
     setPreferenceOwner,
     applyUserPreferences,
     refreshSignedInUser,
@@ -1655,27 +1994,20 @@ function AppContent() {
     return () => sub.remove();
   }, []);
 
-  // ✅ WEB GUARD: notification response listener only on native
   useEffect(() => {
     if (Platform.OS === "web") return;
 
-    const sub = addMessageNotificationResponseListener((senderId) => {
-      if (!currentUserRef.current) {
-        pendingDeepLinkUserIdRef.current = senderId;
-        return;
-      }
-
-      const target =
-        users.find((u) => u.id === senderId) ??
-        ({
-          id: senderId,
-          name: knownNames[senderId] ?? "User",
-          online: false,
-        } as User);
-      void openConversation(target);
-    });
-    return () => sub.remove();
-  }, [users, knownNames, openConversation]);
+    const messageSubscription = addMessageNotificationResponseListener(
+      handleMessageNotificationResponse,
+    );
+    const callSubscription = addCallNotificationResponseListener(
+      handleCallNotificationResponse,
+    );
+    return () => {
+      messageSubscription.remove();
+      callSubscription.remove();
+    };
+  }, [handleCallNotificationResponse, handleMessageNotificationResponse]);
 
   async function handleOnboardingSubmit(data: {
     mode: "signup" | "login";
@@ -1805,6 +2137,10 @@ function AppContent() {
       }
 
       await registerDevicePushToken(socket, stableUser.id);
+      socket.emit("call:resume");
+      for (const response of pendingMessageNotificationResponsesRef.current.values()) {
+        handleMessageNotificationResponse(response);
+      }
       sendLastSeen(socket, stableUser.id, new Date().toISOString());
 
       selectedUserIdRef.current = null;
@@ -1881,7 +2217,6 @@ function AppContent() {
     liveUserIdsRef.current = new Set();
     myUserIdRef.current = "";
     phoneRef.current = null;
-    pendingDeepLinkUserIdRef.current = null;
     if (retryTimerRef.current) {
       clearTimeout(retryTimerRef.current);
       retryTimerRef.current = null;
@@ -2044,6 +2379,17 @@ function AppContent() {
 
   return (
     <>
+      {myUser && (
+        <CallManager
+          ref={callManagerRef}
+          socket={socket}
+          currentUserId={myUser.id}
+          selectedUser={selectedUser}
+          showCallActions={false}
+          pendingNotificationAction={pendingCallNotificationAction}
+          onNotificationActionHandled={clearPendingCallNotificationAction}
+        />
+      )}
       {!isOnline && (
         <View style={styles.offlineBanner}>
           <Text style={styles.offlineText}>No internet connection</Text>
@@ -2137,12 +2483,35 @@ function AppContent() {
         ) : activeApp === "carrom" ? (
           <CarromGame
             onBack={() => setActiveApp(null)}
+            socket={socket}
+            currentUser={myUser ?? undefined}
+            users={users}
+            connected={connected}
+            incomingInvite={incomingCarromInvite}
+            pendingInviteAction={carromInviteAction}
+            onInviteActionHandled={clearCarromInviteAction}
+            onRespondToInvite={respondToCarromInvite}
+            onClearInvite={clearIncomingCarromInvite}
             onGameComplete={trackGameCompletion}
           />
         ) : activeApp === "car-race" ? (
           <CarRacingGame
             onBack={() => setActiveApp(null)}
             onGameComplete={trackGameCompletion}
+          />
+        ) : activeApp === "rummy" ? (
+          <RummyGame
+            onBack={() => setActiveApp(null)}
+            onGameComplete={trackGameCompletion}
+            socket={socket}
+            currentUser={myUser ?? undefined}
+            users={users}
+            connected={connected}
+            incomingInvite={incomingRummyInvite}
+            pendingInviteAction={rummyInviteAction}
+            onInviteActionHandled={clearRummyInviteAction}
+            onRespondToInvite={respondToRummyInvite}
+            onClearInvite={clearIncomingRummyInvite}
           />
         ) : activeApp === "summarize" && myUser ? (
           <SummaryScreen
@@ -2226,6 +2595,7 @@ function AppContent() {
       ) : myUser && selectedUser ? (
         <ChatScreen
           socket={socket}
+          callManagerRef={callManagerRef}
           currentUser={myUser}
           selectedUser={selectedUser}
           messages={messages}

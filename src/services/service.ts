@@ -57,6 +57,12 @@ export type CallHistoryEntry = {
   occurredAt: string;
 };
 
+export type CallIceServer = {
+  urls: string | string[];
+  username?: string;
+  credential?: string;
+};
+
 export type UserStatus = {
   id: string;
   userId: string;
@@ -392,6 +398,15 @@ export function getCallHistory(
   socket: Socket,
 ): Promise<ServerResult<{ calls: CallHistoryEntry[] }>> {
   return emitRequest(socket, "calls:history", {});
+}
+
+export function getCallIceServers(
+  socket: Socket,
+): Promise<ServerResult<{
+  iceServers: CallIceServer[];
+  turnConfigured: boolean;
+}>> {
+  return emitRequest(socket, "call:get-ice-servers", {});
 }
 
 export function getUserStatuses(

@@ -37,7 +37,8 @@ export type GameCompletion = {
     | "memory"
     | "chess"
     | "carrom"
-    | "car-race";
+    | "car-race"
+    | "rummy";
   score?: number;
   result: "won" | "lost" | "draw" | "over" | "completed";
   details?: Record<string, string | number>;

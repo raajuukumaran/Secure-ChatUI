@@ -1,13 +1,17 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
+  Animated,
+  Easing,
   StyleSheet,
   TouchableOpacity,
   View,
   useColorScheme,
+  type GestureResponderEvent,
 } from "react-native";
 import { SafeAreaView } from "react-native-safe-area-context";
 import { Ionicons } from "@expo/vector-icons";
 import { ScaledText as Text } from "../ScaledText";
+import { useAudioPlayer } from "expo-audio";
 
 import { useTheme } from "../../context/ThemeContext";
 import type { GameCompletionDraft } from "../../types/history";
@@ -67,6 +71,7 @@ export default function CarRacingGame({ onBack, onGameComplete }: Props) {
   const [playerLane, setPlayerLane] = useState(1);
   const [traffic, setTraffic] = useState<TrafficCar[]>([]);
   const [score, setScore] = useState(0);
+  const [soundEnabled, setSoundEnabled] = useState(true);
 
   const statusRef = useRef<RaceStatus>("ready");
   const laneRef = useRef(1);
@@ -75,12 +80,48 @@ export default function CarRacingGame({ onBack, onGameComplete }: Props) {
   const tickRef = useRef(0);
   const nextCarIdRef = useRef(0);
   const completionSentRef = useRef(false);
+  const roadSizeRef = useRef(1);
+  const swipeLastXRef = useRef<number | null>(null);
+  const [roadMotion] = useState(() => new Animated.Value(0));
+  const [steeringTilt] = useState(() => new Animated.Value(0));
+  const [collisionShake] = useState(() => new Animated.Value(0));
+  const enginePlayer = useAudioPlayer(
+    require("../../../assets/audio/car-engine.wav"),
+  );
+  const lanePlayer = useAudioPlayer(
+    require("../../../assets/audio/lane-change.wav"),
+  );
+  const crashPlayer = useAudioPlayer(
+    require("../../../assets/audio/car-crash.wav"),
+  );
+  const speedLevel = Math.min(6, 1 + Math.floor(score / 100));
 
   const finishRace = useCallback(() => {
     if (completionSentRef.current) return;
     completionSentRef.current = true;
     statusRef.current = "over";
     setStatus("over");
+    if (soundEnabled) {
+      crashPlayer.seekTo(0);
+      crashPlayer.play();
+    }
+    Animated.sequence([
+      Animated.timing(collisionShake, {
+        toValue: 1,
+        duration: 55,
+        useNativeDriver: true,
+      }),
+      Animated.timing(collisionShake, {
+        toValue: -1,
+        duration: 75,
+        useNativeDriver: true,
+      }),
+      Animated.timing(collisionShake, {
+        toValue: 0,
+        duration: 80,
+        useNativeDriver: true,
+      }),
+    ]).start();
     const finalScore = scoreRef.current;
     onGameComplete?.({
       gameKey: "car-race",
@@ -88,14 +129,41 @@ export default function CarRacingGame({ onBack, onGameComplete }: Props) {
       result: "over",
       details: { distance: finalScore, carsDodged: Math.floor(finalScore / 10) },
     });
-  }, [onGameComplete]);
+  }, [collisionShake, crashPlayer, onGameComplete, soundEnabled]);
+
+  useEffect(() => {
+    // AudioPlayer properties are mutable by design; this configures its loop.
+    // eslint-disable-next-line react-hooks/immutability
+    enginePlayer.loop = true;
+    if (status === "running" && soundEnabled) enginePlayer.play();
+    else enginePlayer.pause();
+
+    return () => enginePlayer.pause();
+  }, [enginePlayer, soundEnabled, status]);
+
+  useEffect(() => {
+    if (status !== "running") return;
+    roadMotion.setValue(0);
+    const animation = Animated.loop(
+      Animated.timing(roadMotion, {
+        toValue: 1,
+        duration: Math.max(240, 680 - speedLevel * 65),
+        easing: Easing.linear,
+        useNativeDriver: true,
+      }),
+    );
+    animation.start();
+    return () => animation.stop();
+  }, [roadMotion, speedLevel, status]);
 
   useEffect(() => {
     if (status !== "running") return;
     const timer = setInterval(() => {
       if (statusRef.current !== "running") return;
       tickRef.current += 1;
-      const speed = Math.min(7, 3.5 + scoreRef.current / 180);
+      const currentLevel = Math.min(6, 1 + Math.floor(scoreRef.current / 100));
+      const speed = 3.5 + (currentLevel - 1) * 0.7;
+      const spawnInterval = Math.max(4, 10 - currentLevel);
       let next = trafficRef.current.map((car) => ({
         ...car,
         y: car.y + speed,
@@ -113,7 +181,7 @@ export default function CarRacingGame({ onBack, onGameComplete }: Props) {
 
       const passed = next.filter((car) => car.y > 105).length;
       next = next.filter((car) => car.y <= 105);
-      if (tickRef.current % 9 === 0) {
+      if (tickRef.current % spawnInterval === 0) {
         const lane = Math.floor(Math.random() * LANE_COUNT);
         next.push({
           id: nextCarIdRef.current++,
@@ -158,8 +226,49 @@ export default function CarRacingGame({ onBack, onGameComplete }: Props) {
   const movePlayer = (direction: -1 | 1) => {
     if (statusRef.current !== "running") return;
     const nextLane = Math.max(0, Math.min(LANE_COUNT - 1, laneRef.current + direction));
+    if (nextLane === laneRef.current) return;
     laneRef.current = nextLane;
     setPlayerLane(nextLane);
+    if (soundEnabled) {
+      lanePlayer.seekTo(0);
+      lanePlayer.play();
+    }
+    steeringTilt.stopAnimation();
+    steeringTilt.setValue(direction);
+    Animated.spring(steeringTilt, {
+      toValue: 0,
+      damping: 7,
+      stiffness: 150,
+      useNativeDriver: true,
+    }).start();
+  };
+
+  const shouldCaptureRoadTouch = () => statusRef.current === "running";
+  const onRoadTouchGrant = (event: GestureResponderEvent) => {
+    swipeLastXRef.current = event.nativeEvent.pageX;
+  };
+  const onRoadTouchMove = (event: GestureResponderEvent) => {
+    const lastX = swipeLastXRef.current;
+    const currentX = event.nativeEvent.pageX;
+    if (lastX === null || statusRef.current !== "running") return;
+
+    const delta = currentX - lastX;
+    const stepDistance = Math.max(16, roadSizeRef.current * 0.06);
+    const steps = Math.min(
+      LANE_COUNT - 1,
+      Math.floor(Math.abs(delta) / stepDistance),
+    );
+    if (steps === 0) return;
+
+    const direction: -1 | 1 = delta < 0 ? -1 : 1;
+    for (let step = 0; step < steps; step += 1) {
+      movePlayer(direction);
+    }
+    swipeLastXRef.current = lastX + direction * steps * stepDistance;
+  };
+  const onRoadTouchRelease = (event: GestureResponderEvent) => {
+    onRoadTouchMove(event);
+    swipeLastXRef.current = null;
   };
 
   return (
@@ -169,7 +278,18 @@ export default function CarRacingGame({ onBack, onGameComplete }: Props) {
           <Ionicons name="arrow-back" size={23} color={theme.text} />
         </TouchableOpacity>
         <Text style={styles.headerTitle}>Car Racing</Text>
-        <View style={styles.headerButton} />
+        <TouchableOpacity
+          onPress={() => setSoundEnabled((enabled) => !enabled)}
+          style={styles.headerButton}
+          accessibilityRole="button"
+          accessibilityLabel={soundEnabled ? "Mute racing sounds" : "Enable racing sounds"}
+        >
+          <Ionicons
+            name={soundEnabled ? "volume-high-outline" : "volume-mute-outline"}
+            size={21}
+            color={theme.text}
+          />
+        </TouchableOpacity>
       </View>
 
       <View style={styles.content}>
@@ -178,25 +298,79 @@ export default function CarRacingGame({ onBack, onGameComplete }: Props) {
             <Text style={styles.scoreCaption}>DISTANCE</Text>
             <Text style={styles.scoreValue}>{score} m</Text>
           </View>
-          <View style={styles.statusChip}>
-            <View
-              style={[
-                styles.statusDot,
-                status === "running" && styles.statusDotActive,
-              ]}
-            />
-            <Text style={styles.statusText}>
-              {status === "running" ? "Racing" : status === "over" ? "Finished" : "Ready"}
-            </Text>
+          <View style={styles.statusGroup}>
+            <View style={styles.statusChip}>
+              <View
+                style={[
+                  styles.statusDot,
+                  status === "running" && styles.statusDotActive,
+                ]}
+              />
+              <Text style={styles.statusText}>
+                {status === "running" ? "Racing" : status === "over" ? "Finished" : "Ready"}
+              </Text>
+            </View>
+            <View style={styles.speedChip} accessibilityLabel={`Speed level ${speedLevel}`}>
+              <Ionicons name="speedometer-outline" size={13} color={theme.accent} />
+              <Text style={styles.speedText}>Lv {speedLevel}</Text>
+            </View>
           </View>
         </View>
 
-        <View style={styles.roadStage}>
-          <View style={styles.road}>
+        <Animated.View
+          style={[
+            styles.roadStage,
+            {
+              transform: [
+                {
+                  translateX: collisionShake.interpolate({
+                    inputRange: [-1, 0, 1],
+                    outputRange: [-9, 0, 9],
+                  }),
+                },
+              ],
+            },
+          ]}
+        >
+          <View
+            style={styles.road}
+            onLayout={(event) => {
+              roadSizeRef.current = event.nativeEvent.layout.width;
+            }}
+            onStartShouldSetResponder={shouldCaptureRoadTouch}
+            onMoveShouldSetResponder={shouldCaptureRoadTouch}
+            onResponderGrant={onRoadTouchGrant}
+            onResponderMove={onRoadTouchMove}
+            onResponderRelease={onRoadTouchRelease}
+            onResponderTerminate={() => {
+              swipeLastXRef.current = null;
+            }}
+          >
             <View style={[styles.roadBorder, styles.leftRoadBorder]} />
             <View style={[styles.roadBorder, styles.rightRoadBorder]} />
-            <View style={[styles.laneLine, { left: "33.33%" }]} />
-            <View style={[styles.laneLine, { left: "66.66%" }]} />
+            <View style={styles.roadHorizon} />
+            {[33.33, 66.66].map((left) =>
+              [-12, 13, 38, 63, 88].map((top, index) => (
+                <Animated.View
+                  key={`${left}-${index}`}
+                  style={[
+                    styles.laneDash,
+                    {
+                      left: `${left}%`,
+                      top: `${top}%`,
+                      transform: [
+                        {
+                          translateY: roadMotion.interpolate({
+                            inputRange: [0, 1],
+                            outputRange: [0, 25],
+                          }),
+                        },
+                      ],
+                    },
+                  ]}
+                />
+              )),
+            )}
 
             {traffic.map((car) => (
               <View
@@ -206,7 +380,12 @@ export default function CarRacingGame({ onBack, onGameComplete }: Props) {
                   {
                     left: `${((car.lane + 0.5) / LANE_COUNT) * 100}%`,
                     top: `${car.y}%`,
-                    transform: [{ translateX: -16 }],
+                    transform: [
+                      { perspective: 700 },
+                      { translateX: -16 },
+                      { scale: 0.62 + ((car.y + 12) / 117) * 0.42 },
+                      { rotateX: "-9deg" },
+                    ],
                     backgroundColor: car.color,
                   },
                 ]}
@@ -216,18 +395,29 @@ export default function CarRacingGame({ onBack, onGameComplete }: Props) {
             ))}
 
             {status === "running" && (
-              <View
+              <Animated.View
                 style={[
                   styles.playerCar,
                   {
                     left: `${((playerLane + 0.5) / LANE_COUNT) * 100}%`,
                     top: `${PLAYER_Y}%`,
-                    transform: [{ translateX: -17 }],
+                    transform: [
+                      { perspective: 700 },
+                      { translateX: -17 },
+                      { scale: 1.04 },
+                      { rotateX: "-9deg" },
+                      {
+                        rotateZ: steeringTilt.interpolate({
+                          inputRange: [-1, 0, 1],
+                          outputRange: ["-12deg", "0deg", "12deg"],
+                        }),
+                      },
+                    ],
                   },
                 ]}
               >
                 <Ionicons name="car-sport" size={25} color="#102119" />
-              </View>
+              </Animated.View>
             )}
 
             {status !== "running" && (
@@ -255,35 +445,14 @@ export default function CarRacingGame({ onBack, onGameComplete }: Props) {
               </View>
             )}
           </View>
-        </View>
+        </Animated.View>
 
         <View style={styles.controls}>
-          <Text style={styles.controlHint}>Tap to change lanes</Text>
-          <View style={styles.controlRow}>
-            <TouchableOpacity
-              style={styles.directionButton}
-              onPress={() => movePlayer(-1)}
-              disabled={status !== "running" || playerLane === 0}
-              accessibilityRole="button"
-              accessibilityLabel="Move car left"
-            >
-              <Ionicons name="arrow-back" size={25} color={theme.text} />
-            </TouchableOpacity>
-            <View style={styles.laneIndicator}>
-              <Text style={styles.laneIndicatorText}>
-                Lane {playerLane + 1} of {LANE_COUNT}
-              </Text>
-            </View>
-            <TouchableOpacity
-              style={styles.directionButton}
-              onPress={() => movePlayer(1)}
-              disabled={status !== "running" || playerLane === LANE_COUNT - 1}
-              accessibilityRole="button"
-              accessibilityLabel="Move car right"
-            >
-              <Ionicons name="arrow-forward" size={25} color={theme.text} />
-            </TouchableOpacity>
-          </View>
+          <Text style={styles.controlHint}>
+            {status === "running"
+              ? "Swipe left or right on the road to steer"
+              : `Starting lane ${playerLane + 1} · Avoid traffic as speed rises`}
+          </Text>
         </View>
       </View>
     </SafeAreaView>
@@ -337,6 +506,17 @@ function createStyles(theme: ThemeColors) {
       borderRadius: 20,
       backgroundColor: theme.background,
     },
+    statusGroup: { flexDirection: "row", alignItems: "center", gap: 7 },
+    speedChip: {
+      flexDirection: "row",
+      alignItems: "center",
+      gap: 4,
+      paddingHorizontal: 9,
+      paddingVertical: 6,
+      borderRadius: 20,
+      backgroundColor: theme.background,
+    },
+    speedText: { color: theme.text, fontSize: 11, fontWeight: "800" },
     statusDot: {
       width: 8,
       height: 8,
@@ -355,6 +535,7 @@ function createStyles(theme: ThemeColors) {
       overflow: "hidden",
       backgroundColor: theme.road,
       borderRadius: 18,
+      transform: [{ perspective: 900 }, { rotateX: "7deg" }],
     },
     roadBorder: {
       position: "absolute",
@@ -365,13 +546,23 @@ function createStyles(theme: ThemeColors) {
     },
     leftRoadBorder: { left: 0 },
     rightRoadBorder: { right: 0 },
-    laneLine: {
+    roadHorizon: {
       position: "absolute",
-      top: 0,
-      bottom: 0,
-      borderLeftWidth: 2,
-      borderStyle: "dashed",
-      borderColor: theme.lane,
+      top: "7%",
+      left: "24%",
+      right: "24%",
+      height: 2,
+      borderRadius: 1,
+      backgroundColor: theme.roadEdge,
+      opacity: 0.6,
+    },
+    laneDash: {
+      position: "absolute",
+      width: 3,
+      height: "12%",
+      marginLeft: -1.5,
+      borderRadius: 2,
+      backgroundColor: theme.lane,
     },
     car: {
       width: 32,
@@ -382,6 +573,11 @@ function createStyles(theme: ThemeColors) {
       borderRadius: 9,
       borderWidth: 1,
       borderColor: "rgba(255,255,255,0.7)",
+      shadowColor: "#000000",
+      shadowOffset: { width: 0, height: 4 },
+      shadowOpacity: 0.35,
+      shadowRadius: 5,
+      elevation: 5,
     },
     playerCar: {
       width: 34,
@@ -393,6 +589,10 @@ function createStyles(theme: ThemeColors) {
       backgroundColor: theme.playerCar,
       borderWidth: 2,
       borderColor: "#FFFFFF",
+      shadowColor: "#000000",
+      shadowOffset: { width: 0, height: 7 },
+      shadowOpacity: 0.55,
+      shadowRadius: 8,
       elevation: 3,
     },
     overlay: {
@@ -429,28 +629,10 @@ function createStyles(theme: ThemeColors) {
     },
     startButtonText: { color: "#FFFFFF", fontSize: 14, fontWeight: "800" },
     controls: { alignItems: "center", gap: 8 },
-    controlHint: { color: theme.secondaryText, fontSize: 11 },
-    controlRow: {
-      width: "100%",
-      flexDirection: "row",
-      alignItems: "center",
-      justifyContent: "center",
-      gap: 12,
+    controlHint: {
+      color: theme.secondaryText,
+      fontSize: 12,
+      textAlign: "center",
     },
-    directionButton: {
-      width: 56,
-      height: 48,
-      alignItems: "center",
-      justifyContent: "center",
-      borderRadius: 14,
-      backgroundColor: theme.surface,
-      borderWidth: 1,
-      borderColor: theme.border,
-    },
-    laneIndicator: {
-      minWidth: 112,
-      alignItems: "center",
-    },
-    laneIndicatorText: { color: theme.text, fontSize: 13, fontWeight: "700" },
   });
 }

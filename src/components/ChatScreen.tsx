@@ -42,7 +42,7 @@ import * as ImagePicker from "expo-image-picker";
 import * as FileSystem from "expo-file-system/legacy";
 import * as MediaLibrary from "expo-media-library";
 
-import CallManager, { type CallManagerHandle } from "./CallManager";
+import type { CallManagerHandle } from "./CallManager";
 import type { Message, User } from "../types/chat";
 import { sendPrivateMessage } from "../services/service";
 import {
@@ -59,6 +59,7 @@ import Markdown from "react-native-markdown-display";
 
 type Props = {
   socket: Socket;
+  callManagerRef: React.RefObject<CallManagerHandle | null>;
   currentUser: User;
   selectedUser: User;
   messages: Message[];
@@ -293,6 +294,7 @@ function AudioBubble({
 // ───────────────────────── ChatScreen ─────────────────────────
 export default function ChatScreen({
   socket,
+  callManagerRef,
   currentUser,
   selectedUser,
   messages,
@@ -325,9 +327,6 @@ export default function ChatScreen({
   const [uploading, setUploading] = useState(false);
   const [preparingRecording, setPreparingRecording] = useState(false);
   const [attachOpen, setAttachOpen] = useState(false);
-
-  // CallManager imperative handle (used by autoCall)
-  const callManagerRef = useRef<CallManagerHandle | null>(null);
 
   const systemColorScheme = useColorScheme();
   const { appTheme, chatTheme, wallpaper, customWallpaperUri } = useTheme();
@@ -1194,12 +1193,22 @@ return (
           </View>
 
           <View style={styles.callActions}>
-            <CallManager
-              ref={callManagerRef}
-              socket={socket}
-              currentUserId={currentUser.id}
-              selectedUser={selectedUser}
-            />
+            <TouchableOpacity
+              accessibilityRole="button"
+              accessibilityLabel="Start audio call"
+              onPress={() => callManagerRef.current?.startAudioCall()}
+              style={[styles.callActionButton, styles.audioCallAction]}
+            >
+              <Ionicons name="call-outline" size={20} color="#FFFFFF" />
+            </TouchableOpacity>
+            <TouchableOpacity
+              accessibilityRole="button"
+              accessibilityLabel="Start video call"
+              onPress={() => callManagerRef.current?.startVideoCall()}
+              style={[styles.callActionButton, styles.videoCallAction]}
+            >
+              <Ionicons name="videocam-outline" size={21} color="#FFFFFF" />
+            </TouchableOpacity>
           </View>
         </View>
 
@@ -1491,10 +1500,20 @@ function createStyles(theme: ThemeColors) {
     typingStatus: { color: theme.accent, fontWeight: "600" },
     callActions: {
       flexShrink: 0,
+      flexDirection: "row",
       alignItems: "center",
-      justifyContent: "center",
+      gap: 7,
       marginLeft: 4,
     },
+    callActionButton: {
+      width: 36,
+      height: 36,
+      borderRadius: 18,
+      alignItems: "center",
+      justifyContent: "center",
+    },
+    audioCallAction: { backgroundColor: theme.accent },
+    videoCallAction: { backgroundColor: "#2563EB" },
     messageList: {
       flex: 1,
       minHeight: 0,
